@@ -822,6 +822,33 @@ body::before {
   margin-top: 3px;
 }
 
+/* 路由懒加载占位 */
+.page-loading {
+  min-height: 46vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  color: var(--text-muted);
+  font-size: 13px;
+  letter-spacing: 0.3px;
+}
+
+/* 面包屑父级可点击 */
+.crumb-link {
+  color: var(--text-muted);
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 1px 3px;
+  transition: color var(--dur), background var(--dur);
+}
+.crumb-link:hover,
+.crumb-link:focus-visible {
+  color: var(--primary);
+  background: rgba(59, 130, 246, 0.08);
+}
+
 /* 工具栏 */
 .toolbar {
   display: flex;
@@ -892,6 +919,12 @@ body::before {
   }
   .ant-modal .ant-modal-content {
     padding: 18px 16px 16px;
+  }
+  /* 小屏降低毛玻璃开销，滚动更流畅 */
+  .glass-card,
+  .glass-strong {
+    backdrop-filter: blur(10px) saturate(140%);
+    -webkit-backdrop-filter: blur(10px) saturate(140%);
   }
 }
 

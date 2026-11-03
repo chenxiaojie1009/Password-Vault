@@ -6,7 +6,7 @@ import {
   KeyOutlined, AuditOutlined, CloudServerOutlined, TeamOutlined, ArrowRightOutlined,
 } from '@ant-design/icons';
 import api from '../api/client';
-import { generatePassword } from '../utils';
+import { generatePassword, getErrorMessage } from '../utils';
 import PasswordStrengthMeter from '../components/PasswordStrengthMeter';
 
 const { Text } = Typography;
@@ -50,8 +50,8 @@ export default function Login() {
         message.success('欢迎回来，' + (data.display_name || data.username));
         navigate('/');
       }
-    } catch (err: any) {
-      message.error(err.response?.data?.detail || '登录失败');
+    } catch (err) {
+      message.error(getErrorMessage(err, '登录失败'));
     } finally {
       setLoading(false);
     }
@@ -65,8 +65,8 @@ export default function Login() {
       localStorage.removeItem('token');
       localStorage.removeItem('user');
       form.resetFields();
-    } catch (err: any) {
-      message.error(err.response?.data?.detail || '修改失败');
+    } catch (err) {
+      message.error(getErrorMessage(err, '修改失败'));
     }
   };
 

@@ -18,6 +18,8 @@ import {
   UploadOutlined,
   UnlockOutlined,
   PlusCircleOutlined,
+  EyeOutlined,
+  WarningOutlined,
 } from '@ant-design/icons';
 
 /** 设备类型 → 标签色 */
@@ -31,6 +33,23 @@ export const TYPE_COLORS: Record<string, string> = {
   工作站: 'geekblue',
   其他: 'default',
 };
+
+/** 设备类型 → 十六进制主色（图表用） */
+export const TYPE_HEX: Record<string, string> = {
+  服务器: '#3b82f6',
+  交换机: '#10b981',
+  纵加设备: '#f59e0b',
+  路由器: '#8b5cf6',
+  防火墙: '#ef4444',
+  存储设备: '#06b6d4',
+  工作站: '#6366f1',
+  其他: '#94a3b8',
+};
+
+/** 图表兜底色板（自定义类型没有固定主色时按顺序取用） */
+export const CHART_FALLBACK_HEX = [
+  '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ef4444', '#06b6d4', '#6366f1', '#ec4899',
+];
 
 /** 设备类型 → 渐变（卡片图标用） */
 export const TYPE_GRADIENTS: Record<string, string> = {
@@ -84,6 +103,21 @@ export function canEditDevice(role: string, deviceLevel: string): boolean {
   return (LEVEL_NUM[deviceLevel] || 1) <= (ROLE_MAX_LEVEL[role] || 1);
 }
 
+/** 设备 Excel 批量导入需要写权限（后端 require_write） */
+export function canImportDevices(role: string): boolean {
+  return role === 'admin' || role === 'editor';
+}
+
+/** 可查看设备密码明文的角色 */
+export function canRevealSecrets(role: string): boolean {
+  return role === 'admin' || role === 'operator';
+}
+
+/** 可标记/查看涉网设备的角色 */
+export function canManageNetworkDevices(role: string): boolean {
+  return role === 'admin' || role === 'operator';
+}
+
 /** 操作类型 → 展示元数据 */
 export const ACTION_META: Record<string, { label: string; color: string; gradient: string; icon: ReactNode }> = {
   create: { label: '创建', color: 'green', gradient: 'linear-gradient(135deg,#10b981,#059669)', icon: <PlusCircleOutlined /> },
@@ -98,6 +132,12 @@ export const ACTION_META: Record<string, { label: string; color: string; gradien
   update_user: { label: '更新用户', color: 'blue', gradient: 'linear-gradient(135deg,#3b82f6,#4f46e5)', icon: <TeamOutlined /> },
   delete_user: { label: '删除用户', color: 'red', gradient: 'linear-gradient(135deg,#ef4444,#be123c)', icon: <DeleteOutlined /> },
   reset_password: { label: '重置密码', color: 'orange', gradient: 'linear-gradient(135deg,#f59e0b,#d97706)', icon: <UnlockOutlined /> },
+  reveal_password: { label: '查看密码', color: 'volcano', gradient: 'linear-gradient(135deg,#f97316,#dc2626)', icon: <EyeOutlined /> },
+  reveal_password_history: { label: '查看历史密码', color: 'volcano', gradient: 'linear-gradient(135deg,#fb923c,#dc2626)', icon: <EyeOutlined /> },
+  login_failed: { label: '登录失败', color: 'red', gradient: 'linear-gradient(135deg,#ef4444,#991b1b)', icon: <WarningOutlined /> },
+  backup: { label: '备份', color: 'cyan', gradient: 'linear-gradient(135deg,#06b6d4,#2563eb)', icon: <CloudServerOutlined /> },
+  restore: { label: '还原', color: 'purple', gradient: 'linear-gradient(135deg,#8b5cf6,#6d28d9)', icon: <ImportOutlined /> },
+  upgrade: { label: '系统升级', color: 'purple', gradient: 'linear-gradient(135deg,#8b5cf6,#4338ca)', icon: <UploadOutlined /> },
 };
 
 export const ACTION_LABELS: Record<string, string> = Object.fromEntries(

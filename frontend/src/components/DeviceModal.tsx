@@ -1,14 +1,14 @@
-import { useState, useEffect } from 'react';
-import { Modal, Descriptions, Table, Tag, Typography, Button, Space, message, Avatar } from 'antd';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { Modal, Descriptions, Table, Tag, Typography, Button, Space, message, Avatar, Skeleton } from 'antd';
 import {
   EyeOutlined, EditOutlined, EyeInvisibleOutlined, DownloadOutlined, CopyOutlined,
   FileOutlined, GlobalOutlined, HddOutlined, PaperClipOutlined, UserOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import api from '../api/client';
-import { copyText } from '../utils';
-import { TYPE_COLORS, LEVEL_COLORS, canEditDevice } from '../constants';
-import { formatSize } from '../utils';
+import { copyText, downloadBlob, evaluatePasswordStrength, formatDateTime, formatSize, getErrorMessage, getStoredUser } from '../utils';
+import { TYPE_COLORS, LEVEL_COLORS, canEditDevice, canRevealSecrets } from '../constants';
+import { useSecretReveal } from '../hooks/useSecretReveal';
 
 const { Text } = Typography;
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
@@ -18,6 +18,42 @@ interface Props {
   detailId: number | null;
   editId: number | null;
   onClose: () => void;
+}
+
+interface DeviceAddress {
+  id: number;
+  address: string;
+  label?: string;
+}
+
+interface Account {
+  id: number;
+  username: string;
+  notes?: string;
+  updated_at?: string;
+}
+
+interface DeviceFile {
+  id: number;
+  original_filename: string;
+  file_size: number;
+  file_type?: string;
+  upload_by_name?: string;
+}
+
+interface DeviceDetail {
+  id: number;
+  name: string;
+  device_type?: string;
+  location?: string;
+  notes?: string;
+  created_at?: string;
+  updated_at?: string;
+  is_network_involved?: boolean;
+  device_level?: string;
+  ips?: DeviceAddress[];
+  macs?: DeviceAddress[];
+  accounts?: Account[];
 }
 
 const SectionTitle = ({ icon, children }: { icon: React.ReactNode; children: React.ReactNode }) => (
@@ -41,66 +77,89 @@ const SectionTitle = ({ icon, children }: { icon: React.ReactNode; children: Rea
 
 export default function DeviceModal({ open, detailId, editId, onClose }: Props) {
   const navigate = useNavigate();
-  const [device, setDevice] = useState<any>(null);
+  const [device, setDevice] = useState<DeviceDetail | null>(null);
   const [loading, setLoading] = useState(false);
-  const [showPwd, setShowPwd] = useState<Record<number, boolean>>({});
-  const [passwords, setPasswords] = useState<Record<number, string>>({});
-  const [files, setFiles] = useState<any[]>([]);
+  const [files, setFiles] = useState<DeviceFile[]>([]);
   const actualId = detailId || editId;
+  const isView = Boolean(detailId);
+  const user = useMemo(() => getStoredUser(), []);
+  const canReveal = canRevealSecrets(user.role);
+  const { reset: resetSecrets, ...secrets } = useSecretReveal();
+  const onCloseRef = useRef(onClose);
 
   useEffect(() => {
-    if (open && actualId) {
-      setLoading(true);
-      api
-        .get('/devices/' + actualId)
-        .then((res) => {
-          setDevice(res.data);
-          setShowPwd({});
-          setPasswords({});
-        })
-        .catch(() => message.error('加载失败'))
-        .finally(() => setLoading(false));
-      api
-        .get('/devices/' + actualId + '/files')
-        .then((res) => setFiles(res.data || []))
-        .catch(() => {});
-    } else {
-      setDevice(null);
-    }
-  }, [open, actualId]);
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
-  if (!actualId && open) {
-    navigate('/devices/new');
-    return null;
-  }
-  if (!device && loading) return null;
-  const isView = !!detailId;
-
-  const canRevealSecrets = ['admin', 'operator'].includes(JSON.parse(localStorage.getItem('user') || '{}').role);
-  const revealPassword = async (id: number) => {
-    if (!canRevealSecrets) {
-      message.error('当前账号没有查看设备密码的权限');
-      return '';
-    }
-    if (passwords[id] !== undefined) return passwords[id];
-    try {
-      const res = await api.get('/accounts/' + id + '/password');
-      const password = res.data.password || '';
-      setPasswords((prev) => ({ ...prev, [id]: password }));
-      return password;
-    } catch {
-      message.error('无权查看密码或密码读取失败');
-      return '';
-    }
-  };
-
-  const togglePwd = async (id: number) => {
-    if (showPwd[id]) {
-      setShowPwd((prev) => ({ ...prev, [id]: false }));
+  useEffect(() => {
+    if (!open) return;
+    if (!actualId) {
+      navigate('/devices/new');
+      onCloseRef.current();
       return;
     }
-    const password = await revealPassword(id);
-    if (password) setShowPwd((prev) => ({ ...prev, [id]: true }));
+    let cancelled = false;
+    setLoading(true);
+    setDevice(null);
+    setFiles([]);
+    resetSecrets();
+
+    api
+      .get('/devices/' + actualId)
+      .then((res) => {
+        if (!cancelled) setDevice(res.data);
+      })
+      .catch((err) => {
+        if (!cancelled) message.error(getErrorMessage(err, '加载设备详情失败'));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    api
+      .get('/devices/' + actualId + '/files')
+      .then((res) => {
+        if (!cancelled) setFiles(res.data || []);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, actualId, navigate, resetSecrets]);
+
+  const loadPassword = useCallback(async (id: number): Promise<string> => {
+    try {
+      const res = await api.get('/accounts/' + id + '/password');
+      return res.data.password || '';
+    } catch (err) {
+      message.error(getErrorMessage(err, '无权查看密码或密码读取失败'));
+      return '';
+    }
+  }, []);
+
+  const togglePwd = async (id: number) => {
+    if (!canReveal) {
+      message.error('当前账号没有查看设备密码的权限');
+      return;
+    }
+    await secrets.toggle(id, () => loadPassword(id));
+  };
+
+  const copySecret = async (id: number) => {
+    if (!canReveal) {
+      message.error('当前账号没有查看设备密码的权限');
+      return;
+    }
+    const password = await secrets.reveal(id, () => loadPassword(id));
+    const ok = await copyText(password);
+    if (ok) message.success('密码已复制（30 秒后自动隐藏）');
+    else message.error('复制失败');
+  };
+
+  const handleClose = () => {
+    resetSecrets();
+    onClose();
   };
 
   const acctColumns = [
@@ -121,61 +180,66 @@ export default function DeviceModal({ open, detailId, editId, onClose }: Props) 
     {
       title: '密码',
       key: 'password',
-      width: 250,
-      render: (_: unknown, record: any) => (
-        <Space size={2}>
-          <span
-            style={{
-              fontFamily: MONO,
-              fontSize: 12.5,
-              padding: '2px 9px',
-              borderRadius: 8,
-              background: 'rgba(100,116,139,0.09)',
-              letterSpacing: showPwd[record.id] ? 0 : 1.5,
-              minWidth: 120,
-              display: 'inline-block',
-            }}
-          >
-            {showPwd[record.id] ? passwords[record.id] : '••••••••'}
-          </span>
-          <Button
-            type="text"
-            size="small"
-            icon={showPwd[record.id] ? <EyeInvisibleOutlined /> : <EyeOutlined />}
-            disabled={!canRevealSecrets}
-            onClick={() => void togglePwd(record.id)}
-          />
-          <Button
-            type="text"
-            size="small"
-            icon={<CopyOutlined />}
-            title="复制密码"
-            disabled={!canRevealSecrets}
-            onClick={async () => {
-              const password = await revealPassword(record.id);
-              const ok = await copyText(password);
-              if (ok) message.success('密码已复制');
-              else message.error('复制失败');
-            }}
-          />
-        </Space>
-      ),
+      width: 280,
+      render: (_: unknown, record: Account) => {
+        const shown = secrets.visible[record.id];
+        const password = secrets.values[record.id] || '';
+        const strength = shown && password ? evaluatePasswordStrength(password) : null;
+        return (
+          <Space size={2}>
+            <span
+              style={{
+                fontFamily: MONO,
+                fontSize: 12.5,
+                padding: '2px 9px',
+                borderRadius: 8,
+                background: 'rgba(100,116,139,0.09)',
+                letterSpacing: shown ? 0 : 1.5,
+                minWidth: 120,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+              }}
+            >
+              {shown ? password : '••••••••'}
+              {strength && (
+                <Tag color={strength.color} style={{ fontSize: 10, marginInlineEnd: 0, paddingInline: 6 }}>
+                  {strength.label}
+                </Tag>
+              )}
+            </span>
+            <Button
+              type="text"
+              size="small"
+              icon={shown ? <EyeInvisibleOutlined /> : <EyeOutlined />}
+              disabled={!canReveal}
+              aria-label={shown ? '隐藏密码' : '显示密码'}
+              onClick={() => void togglePwd(record.id)}
+            />
+            <Button
+              type="text"
+              size="small"
+              icon={<CopyOutlined />}
+              disabled={!canReveal}
+              aria-label="复制密码"
+              title="复制密码"
+              onClick={() => void copySecret(record.id)}
+            />
+          </Space>
+        );
+      },
     },
     { title: '备注', dataIndex: 'notes', key: 'notes', render: (v: string) => v || <span style={{ color: 'var(--text-muted)' }}>-</span> },
     {
       title: '更新时间',
       dataIndex: 'updated_at',
       key: 'updated_at',
-      width: 170,
-      render: (v: string) => (
-        <span style={{ fontSize: 12.5, color: 'var(--text-sub)' }}>
-          {v ? new Date(v).toLocaleString('zh-CN', { hour12: false }) : '-'}
-        </span>
-      ),
+      width: 160,
+      render: (v: string) => <span style={{ fontSize: 12.5, color: 'var(--text-sub)' }}>{formatDateTime(v, true)}</span>,
     },
   ];
 
-  const addressList = (items: any[]) =>
+  const addressList = (items: DeviceAddress[]) =>
     items.length === 0 ? (
       <Text type="secondary">暂无记录</Text>
     ) : (
@@ -186,8 +250,8 @@ export default function DeviceModal({ open, detailId, editId, onClose }: Props) 
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 8,
-              padding: '5px 12px',
+              gap: 6,
+              padding: '4px 6px 4px 12px',
               borderRadius: 10,
               background: 'rgba(100,116,139,0.07)',
               border: '1px solid var(--line)',
@@ -197,6 +261,17 @@ export default function DeviceModal({ open, detailId, editId, onClose }: Props) 
           >
             {it.address}
             {it.label && <Tag color="blue" style={{ fontSize: 11, marginInlineEnd: 0 }}>{it.label}</Tag>}
+            <Button
+              type="text"
+              size="small"
+              icon={<CopyOutlined />}
+              aria-label={`复制 ${it.address}`}
+              onClick={async () => {
+                const ok = await copyText(it.address);
+                if (ok) message.success('已复制');
+                else message.error('复制失败');
+              }}
+            />
           </span>
         ))}
       </div>
@@ -205,7 +280,7 @@ export default function DeviceModal({ open, detailId, editId, onClose }: Props) 
   return (
     <Modal
       open={open}
-      onCancel={onClose}
+      onCancel={handleClose}
       width={820}
       title={
         <Space size={10}>
@@ -218,37 +293,37 @@ export default function DeviceModal({ open, detailId, editId, onClose }: Props) 
       }
       footer={
         <Space>
-          <Button onClick={onClose}>关闭</Button>
-          {isView &&
-            canEditDevice(
-              JSON.parse(localStorage.getItem('user') || '{}').role,
-              device?.device_level || '一级设备',
-            ) && (
-              <Button
-                type="primary"
-                className="gradient-btn"
-                icon={<EditOutlined />}
-                onClick={() => {
-                  navigate('/devices/' + actualId + '/edit');
-                  onClose();
-                }}
-              >
-                编辑设备
-              </Button>
-            )}
+          <Button onClick={handleClose}>关闭</Button>
+          {isView && canEditDevice(user.role, device?.device_level || '一级设备') && (
+            <Button
+              type="primary"
+              className="gradient-btn"
+              icon={<EditOutlined />}
+              onClick={() => {
+                navigate('/devices/' + actualId + '/edit');
+                handleClose();
+              }}
+            >
+              编辑设备
+            </Button>
+          )}
         </Space>
       }
     >
-      {device && (
+      {loading || !device ? (
+        <Skeleton active paragraph={{ rows: 8 }} title={{ width: '40%' }} />
+      ) : (
         <>
           <Descriptions column={2} size="small" bordered>
             <Descriptions.Item label="设备名称">{device.name}</Descriptions.Item>
             <Descriptions.Item label="位置">{device.location || '-'}</Descriptions.Item>
-            <Descriptions.Item label="更新时间">
-              {device.updated_at ? new Date(device.updated_at).toLocaleString('zh-CN', { hour12: false }) : '-'}
-            </Descriptions.Item>
+            <Descriptions.Item label="创建时间">{formatDateTime(device.created_at, true)}</Descriptions.Item>
+            <Descriptions.Item label="更新时间">{formatDateTime(device.updated_at, true)}</Descriptions.Item>
             <Descriptions.Item label="账号数量">
               <Tag color="blue">{device.accounts?.length || 0} 个</Tag>
+            </Descriptions.Item>
+            <Descriptions.Item label="涉网设备">
+              {device.is_network_involved ? <Tag color="red">是</Tag> : <Tag>否</Tag>}
             </Descriptions.Item>
             <Descriptions.Item label="备注" span={2}>
               {device.notes || '-'}
@@ -262,14 +337,23 @@ export default function DeviceModal({ open, detailId, editId, onClose }: Props) 
           {addressList(device.macs || [])}
 
           <SectionTitle icon={<UserOutlined />}>账号密码</SectionTitle>
-          <Table rowKey="id" columns={acctColumns} dataSource={device.accounts || []} pagination={false} size="small" />
+          {canReveal ? (
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>
+              密码按需解密，显示后 30 秒自动隐藏并清除本地明文。
+            </div>
+          ) : (
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>
+              当前角色无权查看密码明文，可查看账号与备注信息。
+            </div>
+          )}
+          <Table rowKey="id" columns={acctColumns} dataSource={device.accounts || []} pagination={false} size="small" scroll={{ x: 620 }} />
 
           <SectionTitle icon={<PaperClipOutlined />}>附件</SectionTitle>
           {files.length === 0 ? (
             <Text type="secondary">暂无附件</Text>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {files.map((f: any) => (
+              {files.map((f) => (
                 <div
                   key={f.id}
                   style={{
@@ -308,17 +392,13 @@ export default function DeviceModal({ open, detailId, editId, onClose }: Props) 
                     size="small"
                     type="text"
                     icon={<DownloadOutlined />}
+                    aria-label={`下载 ${f.original_filename}`}
                     onClick={async () => {
                       try {
                         const res = await api.get('/files/' + f.id + '/download', { responseType: 'blob' });
-                        const url = URL.createObjectURL(new Blob([res.data]));
-                        const a = document.createElement('a');
-                        a.href = url;
-                        a.download = f.original_filename;
-                        a.click();
-                        URL.revokeObjectURL(url);
-                      } catch {
-                        message.error('下载失败');
+                        downloadBlob(res.data, f.original_filename);
+                      } catch (err) {
+                        message.error(getErrorMessage(err, '下载失败'));
                       }
                     }}
                   >

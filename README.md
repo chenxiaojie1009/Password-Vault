@@ -6,7 +6,7 @@
 
 最新版 Windows 程序与 Android APK 见 **[Releases](https://github.com/chenxiaojie1009/Password-Vault/releases/latest)**：
 
-- `DeviceManager.exe` — Windows 独立可执行文件（免安装 Python）
+- `DeviceManager.exe` — Windows 独立可执行文件（当前版本 **26.11.02**，免安装 Python）
 - `DeviceManager-v4.0.apk` — Android 客户端（v4.0 换了发布签名，需先卸载旧版再安装）
 - `version.json` — 版本信息，自建在线升级包时与 `DeviceManager.exe` 一起打 zip
 
@@ -46,6 +46,15 @@
 - 🎨 **界面与动效**（v2.1.3）— 玻璃拟态视觉 + 渐变主题，侧边栏选中动效、面包屑、`Ctrl+K` 快速跳转、移动端抽屉导航；数据概览含环形类型分布图与操作动态流；设备列表支持**表格 / 卡片**双视图一键切换
 - 📱 **移动端适配** — PWA 支持，手机添加到主屏幕，小屏自动切换卡片布局；另有 **Android APK**（`android/` 目录）可打包安装
 - 🕐 **北京时间** — 所有时间戳使用 UTC+8
+
+### v26.11.02 体验与安全优化（当前构建）
+- 🔎 **全局搜索升级** — `Ctrl+K` 同时搜索页面与设备，选中设备直接打开详情
+- 🧭 **设备列表** — 关键词防抖、设备分级 / 涉网筛选、筛选条件同步地址栏、筛选结果计数与一键重置
+- 🔐 **密码查看体验** — 设备密码与历史密码按需解密后 30 秒自动隐藏，复制有提示；详情弹窗显示密码强度
+- 📊 **仪表盘** — 近 7 天操作趋势迷你图、涉网设备数量、弱密码明细（设备 / 账号 / 强度 / 建议，不返回明文）
+- 📤 **审计日志** — 服务端分页总数、日期快捷预设、按筛选条件导出 UTF-8 CSV（Excel 可直接打开）
+- 🛡️ **后端加固** — 登录失败 5 次 / 5 分钟限流、失败登录留痕、安全响应头、API 禁止缓存、SQLite WAL + 关键索引、设备列表消除 N+1 查询
+- ⚡ **前端质量** — 页面按需加载、错误边界、请求竞态取消、公共工具与防抖 Hook、密码强度改为本地实时计算
 
 ### v4.0 安全加固（全新）
 - 🔑 **密钥自动生成** — 首次启动在程序目录生成唯一加密密钥 `secret.key`（环境变量 `DM_SECRET_KEY` 优先），不再使用硬编码默认密钥；请单独备份该文件
@@ -116,7 +125,7 @@ $env:DM_TLS_PORT = "8000"   # 可选：HTTPS 监听端口，默认与 DM_PORT �
 | 前端 | React 19 + TypeScript + Ant Design 5 |
 | 认证 | HTTPS + JWT + bcrypt（用户密码）/ Fernet（设备密码与历史） |
 | 打包 | PyInstaller → 独立 EXE |
-| 测试 | pytest（92 个测试用例） |
+| 测试 | pytest（93 个测试用例） |
 
 ## 📁 项目结构
 
@@ -166,7 +175,7 @@ npm run dev                 # → http://localhost:3000
 
 # 测试
 cd backend
-python -m pytest tests/ -v  # 92 passed
+python -m pytest tests/ -v  # 93 passed
 ```
 
 > 运行时必须通过环境变量 `DM_SECRET_KEY` 提供唯一的 JWT/设备密码加密密钥；为局域网访问同时配置 `DM_TLS_CERT_FILE` 与 `DM_TLS_KEY_FILE`。缺少 TLS 时仅允许本机回环访问。
@@ -192,7 +201,7 @@ pyinstaller DeviceManager.spec
 ### 设备
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/devices` | 设备列表（按角色等级+涉网过滤） |
+| GET | `/api/devices` | 设备列表（按角色等级+涉网过滤；支持 `keyword` / `device_type` / `device_level` / `network_involved` / 分页） |
 | POST | `/api/devices` | 创建设备 |
 | PUT | `/api/devices/{id}` | 更新设备 |
 | DELETE | `/api/devices/{id}` | 删除设备 |
@@ -216,9 +225,11 @@ pyinstaller DeviceManager.spec
 ### 历史/审计
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/password-history` | 密码历史（权限过滤） |
+| GET | `/api/password-history` | 密码历史（权限过滤，返回 `X-Total-Count`） |
 | GET | `/api/audit-logs` | 审计日志（支持用户名/操作/日期筛选，返回 X-Total-Count） |
-| GET | `/api/dashboard` | 数据概览统计（按角色过滤 + 最近活动） |
+| GET | `/api/audit-logs/export` | 导出筛选后的审计日志 CSV（管理员） |
+| GET | `/api/security/weak-passwords` | 弱密码账户明细（管理员 / 运维者，不返回明文） |
+| GET | `/api/dashboard` | 数据概览统计（按角色过滤、近 7 天趋势 + 最近活动） |
 
 ### 备份与还原
 | 方法 | 路径 | 说明 |

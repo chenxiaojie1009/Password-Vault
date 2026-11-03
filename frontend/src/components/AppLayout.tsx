@@ -1,8 +1,8 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import {
   Layout, Menu, Button, Dropdown, Modal, Form, Input, message, Grid, Tooltip, Drawer,
-  Select, Tag, Avatar, Breadcrumb,
+  Select, Tag, Avatar, Breadcrumb, Spin,
 } from 'antd';
 const { useBreakpoint } = Grid;
 import {
@@ -13,7 +13,7 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import api from '../api/client';
-import { generatePassword } from '../utils';
+import { generatePassword, getErrorMessage, getStoredUser } from '../utils';
 import { ROLE_COLORS, ROLE_LABELS } from '../constants';
 import PasswordStrengthMeter from './PasswordStrengthMeter';
 
@@ -47,34 +47,59 @@ const PAGE_META: Record<string, { title: string; parent?: string }> = {
   '/upgrade': { title: '系统升级' },
 };
 
-export default function AppLayout() {
-  const [collapsed, setCollapsed] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [pwdModalOpen, setPwdModalOpen] = useState(false);
-  const [pwdForm] = Form.useForm();
-  const [authed, setAuthed] = useState(() => Boolean(localStorage.getItem('token')));
+/** 顶部时钟单独成组件，避免每秒重渲染整个布局与当前页面 */
+function HeaderClock() {
   const [now, setNow] = useState(() => dayjs());
-  const [quickNav, setQuickNav] = useState<string | undefined>(undefined);
-  const searchRef = useRef<any>(null);
-  const navigate = useNavigate();
-  const location = useLocation();
-  const screens = useBreakpoint();
-  const isMobile = !screens.md;
-  const user = useMemo(() => JSON.parse(localStorage.getItem('user') || '{}'), []);
-  const newPwd = Form.useWatch('new_password', pwdForm);
 
-  useEffect(() => {
-    if (!localStorage.getItem('token')) navigate('/login');
-    else setAuthed(true);
-  }, [navigate]);
-
-  // 顶部时钟
   useEffect(() => {
     const timer = setInterval(() => setNow(dayjs()), 1000);
     return () => clearInterval(timer);
   }, []);
 
-  // Ctrl/Cmd + K 聚焦快速跳转
+  return (
+    <Tooltip title="当前时间（北京时间）">
+      <span
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 7,
+          fontSize: 12.5,
+          color: 'var(--text-sub)',
+          padding: '5px 11px',
+          borderRadius: 999,
+          background: 'rgba(100,116,139,0.07)',
+          fontVariantNumeric: 'tabular-nums',
+        }}
+      >
+        <span className="status-dot live" />
+        {now.format('HH:mm:ss')}
+      </span>
+    </Tooltip>
+  );
+}
+
+export default function AppLayout() {
+  const [collapsed, setCollapsed] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [pwdModalOpen, setPwdModalOpen] = useState(false);
+  const [pwdForm] = Form.useForm();
+  const [quickNav, setQuickNav] = useState<string | undefined>(undefined);
+  const [deviceOptions, setDeviceOptions] = useState<{ label: string; value: string }[]>([]);
+  const [deviceLoading, setDeviceLoading] = useState(false);
+  const searchRef = useRef<React.ComponentRef<typeof Select>>(null);
+  const navigate = useNavigate();
+  const location = useLocation();
+  const screens = useBreakpoint();
+  const isMobile = !screens.md;
+  const user = useMemo(() => getStoredUser(), []);
+  const newPwd = Form.useWatch('new_password', pwdForm);
+  const authed = Boolean(localStorage.getItem('token'));
+
+  useEffect(() => {
+    if (!authed) navigate('/login');
+  }, [authed, navigate]);
+
+  // Ctrl/Cmd + K 聚焦快速搜索
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -89,6 +114,41 @@ export default function AppLayout() {
   const menuItems = useMemo(
     () => NAV.filter((i) => !i.admin || user.role === 'admin').map(({ key, icon, label }) => ({ key, icon, label })),
     [user.role],
+  );
+
+  // 设备搜索按需加载（首次展开下拉框时拉取），避免每个页面都请求
+  const loadDeviceOptions = useCallback(async () => {
+    if (deviceLoading || deviceOptions.length) return;
+    setDeviceLoading(true);
+    try {
+      const res = await api.get('/devices', { params: { page_size: 200 } });
+      const items = (res.data?.items || []) as Array<{
+        id: number; name: string; device_type: string; ip_address?: string;
+      }>;
+      setDeviceOptions(
+        items.map((d) => ({
+          label: `${d.name}${d.ip_address ? ` · ${d.ip_address}` : ''}（${d.device_type}）`,
+          value: `device:${d.id}`,
+        })),
+      );
+    } catch {
+      /* 设备搜索失败不打扰用户，页面导航仍然可用 */
+    } finally {
+      setDeviceLoading(false);
+    }
+  }, [deviceLoading, deviceOptions.length]);
+
+  const searchOptions = useMemo(
+    () => [
+      {
+        label: '页面导航',
+        options: menuItems.map((m) => ({ label: m.label, value: `page:${m.key}` })),
+      },
+      ...(deviceOptions.length
+        ? [{ label: '设备（输入名称 / IP 搜索）', options: deviceOptions }]
+        : []),
+    ],
+    [menuItems, deviceOptions],
   );
 
   const pageMeta = useMemo(() => {
@@ -109,8 +169,8 @@ export default function AppLayout() {
       message.success('密码修改成功');
       setPwdModalOpen(false);
       pwdForm.resetFields();
-    } catch (err: any) {
-      message.error(err.response?.data?.detail || '修改失败');
+    } catch (err) {
+      message.error(getErrorMessage(err, '修改失败'));
     }
   };
 
@@ -130,6 +190,15 @@ export default function AppLayout() {
   const go = (key: string) => {
     navigate(key);
     setDrawerOpen(false);
+  };
+
+  const handleQuickSelect = (value: string) => {
+    setQuickNav(undefined);
+    if (value.startsWith('device:')) {
+      navigate(`/devices?focus=${value.slice(7)}`);
+    } else if (value.startsWith('page:')) {
+      go(value.slice(5));
+    }
   };
 
   /* ------------------------------ 侧边导航 ------------------------------ */
@@ -231,6 +300,7 @@ export default function AppLayout() {
                   icon={<LogoutOutlined />}
                   onClick={handleLogout}
                   style={{ color: 'rgba(255,255,255,0.55)' }}
+                  aria-label="退出登录"
                 />
               </Tooltip>
             </>
@@ -303,7 +373,23 @@ export default function AppLayout() {
             />
             <Breadcrumb
               items={[
-                ...(pageMeta.parent ? [{ title: pageMeta.parent }] : []),
+                ...(pageMeta.parent
+                  ? [{
+                      title: (
+                        <span
+                          className="crumb-link"
+                          onClick={() => navigate('/devices')}
+                          role="link"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') navigate('/devices');
+                          }}
+                        >
+                          {pageMeta.parent}
+                        </span>
+                      ),
+                    }]
+                  : []),
                 { title: <span style={{ color: 'var(--text)', fontWeight: 600 }}>{pageMeta.title}</span> },
               ]}
               style={{ fontSize: 13 }}
@@ -316,7 +402,7 @@ export default function AppLayout() {
                 ref={searchRef}
                 showSearch
                 variant="filled"
-                placeholder="快速跳转页面"
+                placeholder="搜索页面或设备"
                 suffixIcon={
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                     <span className="kbd">Ctrl</span>
@@ -324,38 +410,20 @@ export default function AppLayout() {
                   </span>
                 }
                 prefix={<SearchOutlined style={{ color: 'var(--text-muted)' }} />}
-                style={{ width: 208 }}
-                options={menuItems.map((m) => ({ label: m.label, value: m.key }))}
+                style={{ width: 224 }}
+                options={searchOptions}
+                notFoundContent={deviceLoading ? <Spin size="small" /> : '没有匹配的页面或设备'}
                 filterOption={(input, option) =>
                   String(option?.label ?? '').toLowerCase().includes(input.toLowerCase())
                 }
-                onSelect={(v) => {
-                  go(v as string);
-                  setQuickNav(undefined);
+                onDropdownVisibleChange={(open) => {
+                  if (open) void loadDeviceOptions();
                 }}
+                onSelect={handleQuickSelect}
                 value={quickNav}
               />
             )}
-            {!isMobile && (
-              <Tooltip title="当前时间（北京时间）">
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 7,
-                    fontSize: 12.5,
-                    color: 'var(--text-sub)',
-                    padding: '5px 11px',
-                    borderRadius: 999,
-                    background: 'rgba(100,116,139,0.07)',
-                    fontVariantNumeric: 'tabular-nums',
-                  }}
-                >
-                  <span className="status-dot live" />
-                  {now.format('HH:mm:ss')}
-                </span>
-              </Tooltip>
-            )}
+            {!isMobile && <HeaderClock />}
             <Dropdown menu={{ items: userMenuItems, onClick: handleUserMenu }} placement="bottomRight">
               <Button
                 type="text"
@@ -424,6 +492,7 @@ export default function AppLayout() {
                     type="link"
                     icon={<ThunderboltOutlined />}
                     style={{ padding: 0 }}
+                    aria-label="生成强密码"
                     onClick={() => {
                       const pwd = generatePassword();
                       pwdForm.setFieldValue('new_password', pwd);

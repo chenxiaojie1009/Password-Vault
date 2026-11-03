@@ -1,7 +1,7 @@
 """
 Password Manager Backend - FastAPI
 """
-import os, sys, re, io, json, shutil, uuid, subprocess, threading
+import os, sys, re, io, json, shutil, uuid, subprocess, threading, time, csv
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import List, Optional
@@ -9,8 +9,8 @@ from typing import List, Optional
 from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse, Response
-from sqlalchemy.orm import Session
-from sqlalchemy import func, select
+from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import func, select, text
 from apscheduler.schedulers.background import BackgroundScheduler
 
 # Base directory: works both in dev and PyInstaller bundle
@@ -75,6 +75,75 @@ def check_level_access(device_level: str, current_user: User, hidden: bool = Fal
             raise HTTPException(status_code=404, detail="设备不存在")
         raise HTTPException(status_code=403, detail="无权操作该等级设备")
 
+
+# ---- Login brute-force protection ----
+LOGIN_MAX_ATTEMPTS = 5
+LOGIN_WINDOW_SECONDS = 300
+_login_failures: dict = {}
+_login_failures_lock = threading.Lock()
+# Used to keep response time similar for unknown users, avoiding username probing.
+_DUMMY_PASSWORD_HASH = hash_password("device-manager-dummy-password")
+
+
+def _login_key(username: str, request: Request) -> str:
+    host = request.client.host if request.client else "unknown"
+    return f"{(username or '').strip().lower()}|{host}"
+
+
+def _prune_login_failures(now_ts: float) -> None:
+    cutoff = now_ts - LOGIN_WINDOW_SECONDS
+    for key, stamps in list(_login_failures.items()):
+        recent = [s for s in stamps if s >= cutoff]
+        if recent:
+            _login_failures[key] = recent
+        else:
+            del _login_failures[key]
+
+
+def _check_login_rate_limit(key: str) -> None:
+    now_ts = time.time()
+    with _login_failures_lock:
+        _prune_login_failures(now_ts)
+        stamps = _login_failures.get(key, [])
+        if len(stamps) >= LOGIN_MAX_ATTEMPTS:
+            retry_after = max(1, int(LOGIN_WINDOW_SECONDS - (now_ts - stamps[0])) + 1)
+            raise HTTPException(
+                status_code=429,
+                detail=f"登录尝试过多，请在 {retry_after} 秒后重试",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+
+def _record_login_failure(key: str) -> None:
+    with _login_failures_lock:
+        _login_failures.setdefault(key, []).append(time.time())
+
+
+def _clear_login_failures(key: str) -> None:
+    with _login_failures_lock:
+        _login_failures.pop(key, None)
+
+
+# Indexes for databases created before these indexes existed. CREATE INDEX IF NOT
+# EXISTS is cheap and idempotent, so it is safe to run on every startup.
+_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS ix_devices_level_type ON devices (device_level, device_type)",
+    "CREATE INDEX IF NOT EXISTS ix_devices_updated ON devices (updated_at)",
+    "CREATE INDEX IF NOT EXISTS ix_device_accounts_device ON device_accounts (device_id)",
+    "CREATE INDEX IF NOT EXISTS ix_password_history_account_time ON password_history (account_id, changed_at)",
+    "CREATE INDEX IF NOT EXISTS ix_device_ips_device_id ON device_ips (device_id)",
+    "CREATE INDEX IF NOT EXISTS ix_device_macs_device_id ON device_macs (device_id)",
+)
+
+
+def _ensure_indexes() -> None:
+    try:
+        with engine.begin() as conn:
+            for sql in _INDEX_SQL:
+                conn.execute(text(sql))
+    except Exception as exc:  # pragma: no cover - index creation must not block startup
+        print(f"[DeviceManager] 创建数据库索引失败（可忽略）：{exc}", flush=True)
+
 scheduler = BackgroundScheduler()
 # 进程内可能同时跑两个监听器（回环 HTTP + 局域网 HTTPS），两者各自触发一次
 # lifespan，因此初始化与调度器只能执行一份，避免重复启动/并发迁移。
@@ -85,14 +154,18 @@ _startup_done = False
 def _initialize_once():
     global _startup_done
     with _startup_lock:
-        if _startup_done:
-            return
+        # Always make sure the schema/seed admin exist; this is idempotent and also
+        # keeps tests that recreate the database in the same process working.
         db = next(get_db())
         try:
+            _ensure_indexes()
             init_admin(db)
-            migrate_legacy_plaintext_history(db)
+            if not _startup_done:
+                migrate_legacy_plaintext_history(db)
         finally:
             db.close()
+        if _startup_done:
+            return
         # 清理上次升级残留标记（应用重启后视为升级完成）
         try:
             if os.path.exists(UPGRADE_APPLYING_FLAG):
@@ -112,7 +185,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Password Manager", version="4.0", lifespan=lifespan)
+app = FastAPI(title="Password Manager", version="26.11.02", lifespan=lifespan)
 # LAN clients must use TLS.  Without a certificate the executable binds to loopback
 # only (see __main__), so passwords can never fall back to clear-text LAN HTTP.
 app.add_middleware(CORSMiddleware, allow_origins=[], allow_credentials=False, allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Authorization", "Content-Type"])
@@ -127,6 +200,23 @@ async def reject_insecure_lan_api(request: Request, call_next):
     if request.url.path.startswith("/api/") and not is_local and not is_https:
         return Response(status_code=426, content="HTTPS is required for LAN access")
     return await call_next(request)
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    """Add conservative browser hardening headers to every response."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault(
+        "Permissions-Policy", "geolocation=(), microphone=(), camera=()"
+    )
+    if request.url.path.startswith("/api/"):
+        # API responses may contain credentials or secrets; never cache them.
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
 Base.metadata.create_all(bind=engine)
 BACKUP_DIR = os.path.join(BASE_DIR, "backups")
 os.makedirs(BACKUP_DIR, exist_ok=True)
@@ -135,7 +225,7 @@ UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 # ---- Online Upgrade (v2.0) ----
-APP_VERSION = "4.0"
+APP_VERSION = "26.11.02"
 UPGRADE_DIR = os.path.join(BASE_DIR, "upgrade")
 os.makedirs(UPGRADE_DIR, exist_ok=True)
 UPGRADE_NEW_EXE = os.path.join(UPGRADE_DIR, "DeviceManager_new.exe")
@@ -212,10 +302,22 @@ def check_password_strength(password: str) -> PasswordStrengthResult:
 # ---- Auth ----
 @app.post("/api/auth/login", response_model=TokenResponse)
 def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    key = _login_key(body.username, request)
+    _check_login_rate_limit(key)
+
     user = db.query(User).filter(User.username == body.username).first()
-    if not user or not verify_password(body.password, user.password_hash):
+    # Always run one bcrypt verification so a missing user does not answer faster.
+    password_hash = user.password_hash if user else _DUMMY_PASSWORD_HASH
+    password_ok = verify_password(body.password, password_hash)
+    if not user or not password_ok:
+        _record_login_failure(key)
+        client_ip = request.client.host if request.client else ""
+        write_audit(db, user.id if user else None, "login_failed", "system",
+                    detail=f"用户 {body.username} 登录失败", ip_address=client_ip)
         raise HTTPException(status_code=401, detail="用户名或密码错误")
-    if not user.is_active: raise HTTPException(status_code=403, detail="账户已禁用")
+    _clear_login_failures(key)
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="账户已禁用")
     token = create_access_token(data={"sub": user.id})
     write_audit(db, user.id, "login", "system", detail=f"用户 {user.username} 登录",
                 ip_address=request.client.host if request.client else "")
@@ -423,6 +525,7 @@ def _visible_devices_query(db: Session, current_user: User):
 # ---- Devices ----
 @app.get("/api/devices")
 def list_devices(keyword: str = Query(""), device_type: str = Query(""),
+                 device_level: str = Query(""), network_involved: Optional[bool] = Query(None),
                  page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
                  db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     q = _visible_devices_query(db, current_user)
@@ -433,20 +536,47 @@ def list_devices(keyword: str = Query(""), device_type: str = Query(""),
         acct_dev_ids = select(DeviceAccount.device_id).where(DeviceAccount.username.contains(kw))
         q = q.filter(
             Device.name.contains(kw)
+            | Device.device_type.contains(kw)
             | Device.notes.contains(kw)
             | Device.location.contains(kw)
             | Device.id.in_(ip_dev_ids)
             | Device.id.in_(mac_dev_ids)
             | Device.id.in_(acct_dev_ids)
         )
-    if device_type: q = q.filter(Device.device_type == device_type)
+    if device_type:
+        q = q.filter(Device.device_type == device_type)
+    if device_level:
+        if device_level not in LEVEL_NUM:
+            raise HTTPException(status_code=400, detail="无效的设备等级")
+        q = q.filter(Device.device_level == device_level)
+    if network_involved is not None:
+        q = q.filter(Device.is_network_involved == network_involved)
 
-    total = q.count(); devices = q.order_by(Device.updated_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
+    total = q.count()
+    devices = (
+        q.options(selectinload(Device.ips), selectinload(Device.macs))
+        .order_by(Device.updated_at.desc(), Device.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+    # One grouped query instead of one account-count query per device.
+    device_ids = [d.id for d in devices]
+    account_counts = {}
+    if device_ids:
+        rows = (
+            db.query(DeviceAccount.device_id, func.count(DeviceAccount.id))
+            .filter(DeviceAccount.device_id.in_(device_ids))
+            .group_by(DeviceAccount.device_id)
+            .all()
+        )
+        account_counts = {device_id: count for device_id, count in rows}
+
     return {"items": [DeviceListItem(
         id=d.id, name=d.name,
         device_type=d.device_type,
         ip_address=_first_ip(d), mac_address=_first_mac(d),
-        account_count=db.query(func.count(DeviceAccount.id)).filter(DeviceAccount.device_id == d.id).scalar() or 0,
+        account_count=account_counts.get(d.id, 0),
         is_network_involved=d.is_network_involved, device_level=d.device_level,
         updated_at=d.updated_at,
     ) for d in devices], "total": total}
@@ -476,6 +606,8 @@ def create_device(body: DeviceCreate, request: Request, db: Session = Depends(ge
                   current_user: User = Depends(get_current_user)):
     # Level-based creation: role can only create devices up to its max level
     check_level_access(body.device_level or "一级设备", current_user)
+    if (body.device_level or "一级设备") not in LEVEL_NUM:
+        raise HTTPException(status_code=400, detail="无效的设备等级")
     d = Device(name=body.name, device_type=body.device_type or "其他",
                location=body.location, notes=body.notes, created_by=current_user.id, device_level=body.device_level or "一级设备",
                is_network_involved=body.is_network_involved)
@@ -515,6 +647,8 @@ def update_device(device_id: int, body: DeviceUpdate, request: Request,
     if body.device_level is not None:
         # Upgrading level is also limited by role
         check_level_access(body.device_level, current_user)
+        if body.device_level not in LEVEL_NUM:
+            raise HTTPException(status_code=400, detail="无效的设备等级")
     if body.name is not None: d.name = body.name
     if body.device_type is not None:
         d.device_type = body.device_type
@@ -818,6 +952,7 @@ def get_password_history(account_id: int, db: Session = Depends(get_db), current
 def list_all_password_history(device_id: int = Query(None), start_date: str = Query(""),
                               end_date: str = Query(""), page: int = Query(1, ge=1),
                               page_size: int = Query(50, ge=1, le=200),
+                              response: Response = None,
                               db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     q = db.query(PasswordHistory)
     # Filter by device visibility + level for viewer/editor
@@ -839,21 +974,21 @@ def list_all_password_history(device_id: int = Query(None), start_date: str = Qu
         try: q = q.filter(PasswordHistory.changed_at <= datetime.fromisoformat(end_date))
         except ValueError: pass
     history = q.order_by(PasswordHistory.changed_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
+    if response is not None:
+        response.headers["X-Total-Count"] = str(q.count())
     return [_pw_hist_to_response(h, db) for h in history]
 
 
 # ---- Audit Logs ----
-@app.get("/api/audit-logs", response_model=List[AuditLogResponse])
-def list_audit_logs(action: str = Query(""), user_id: int = Query(None), username: str = Query(""),
-                    start_date: str = Query(""), end_date: str = Query(""),
-                    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
-                    response: Response = None,
-                    db: Session = Depends(get_db), _: User = Depends(require_admin)):
+def _audit_logs_query(db: Session, action: str, user_id: Optional[int],
+                      username: str, start_date: str, end_date: str):
     q = db.query(AuditLog)
-    if action: q = q.filter(AuditLog.action == action)
-    if user_id: q = q.filter(AuditLog.user_id == user_id)
+    if action:
+        q = q.filter(AuditLog.action == action)
+    if user_id:
+        q = q.filter(AuditLog.user_id == user_id)
     if username:
-        sub = db.query(User.id).filter(User.username.contains(username)).scalar_subquery()
+        sub = select(User.id).where(User.username.contains(username))
         q = q.filter(AuditLog.user_id.in_(sub))
     if start_date:
         try: q = q.filter(AuditLog.created_at >= datetime.fromisoformat(start_date))
@@ -861,6 +996,16 @@ def list_audit_logs(action: str = Query(""), user_id: int = Query(None), usernam
     if end_date:
         try: q = q.filter(AuditLog.created_at <= datetime.fromisoformat(end_date))
         except ValueError: pass
+    return q
+
+
+@app.get("/api/audit-logs", response_model=List[AuditLogResponse])
+def list_audit_logs(action: str = Query(""), user_id: int = Query(None), username: str = Query(""),
+                    start_date: str = Query(""), end_date: str = Query(""),
+                    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
+                    response: Response = None,
+                    db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    q = _audit_logs_query(db, action, user_id, username, start_date, end_date)
     total = q.count()
     logs = q.order_by(AuditLog.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
     if response is not None:
@@ -868,6 +1013,41 @@ def list_audit_logs(action: str = Query(""), user_id: int = Query(None), usernam
     return [AuditLogResponse(id=l.id, username=l.user.username if l.user else "",
             action=l.action, target_type=l.target_type, target_id=l.target_id,
             detail=l.detail, ip_address=l.ip_address, created_at=l.created_at) for l in logs]
+
+
+@app.get("/api/audit-logs/export")
+def export_audit_logs(action: str = Query(""), user_id: int = Query(None), username: str = Query(""),
+                      start_date: str = Query(""), end_date: str = Query(""),
+                      max_rows: int = Query(10000, ge=1, le=50000),
+                      db: Session = Depends(get_db), admin_user: User = Depends(require_admin)):
+    """Export filtered audit logs as UTF-8 CSV (Excel friendly with BOM)."""
+    logs = (
+        _audit_logs_query(db, action, user_id, username, start_date, end_date)
+        .order_by(AuditLog.created_at.desc())
+        .limit(max_rows)
+        .all()
+    )
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["时间", "用户", "操作", "对象", "对象ID", "详情", "IP"])
+    for l in logs:
+        writer.writerow([
+            l.created_at.strftime("%Y-%m-%d %H:%M:%S") if l.created_at else "",
+            l.user.username if l.user else "",
+            l.action,
+            l.target_type,
+            l.target_id if l.target_id is not None else "",
+            l.detail,
+            l.ip_address,
+        ])
+    content = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    write_audit(db, admin_user.id, "export", "audit_log", detail=f"导出审计日志 {len(logs)} 条")
+    filename = "audit_logs_" + beijing_now().strftime("%Y%m%d_%H%M%S") + ".csv"
+    return StreamingResponse(
+        io.BytesIO(content),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
 
 
 # ---- Export ----
@@ -1080,6 +1260,23 @@ def _is_sqlite_file(contents: bytes) -> bool:
     return len(contents) >= 16 and contents[:16] == b"SQLite format 3\x00"
 
 
+def _remove_sqlite_sidecars() -> None:
+    """Drop stale -wal/-shm files before connecting to a replaced database.
+
+    The app runs SQLite in WAL mode. If a backup is restored by overwriting the
+    main database file, leftover WAL frames from the old database must not be
+    applied to the new one.
+    """
+    for suffix in ("-wal", "-shm"):
+        path = os.path.join(BASE_DIR, "device_manager.db" + suffix)
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
+
+
 def _restore_uploads_from_backup(ts: str):
     """Restore uploads from a backup zip matching the given timestamp."""
     uploads_zip = os.path.join(BACKUP_DIR, f"uploads_{ts}.zip")
@@ -1115,6 +1312,7 @@ async def restore_upload(file: UploadFile = File(...), db: Session = Depends(get
         raise HTTPException(status_code=400, detail="无效的备份文件：不是有效的 SQLite 数据库")
     perform_backup()  # auto-backup current state first
     engine.dispose()
+    _remove_sqlite_sidecars()
     with open(os.path.join(BASE_DIR, "device_manager.db"), "wb") as f:
         f.write(contents)
     Base.metadata.create_all(bind=engine)
@@ -1127,6 +1325,7 @@ def restore_backup(filename: str, db: Session = Depends(get_db), _: User = Depen
     if not filename.endswith(".db") or not os.path.exists(bp):
         raise HTTPException(status_code=404, detail="备份不存在")
     perform_backup(); engine.dispose()
+    _remove_sqlite_sidecars()
     shutil.copy2(bp, os.path.join(BASE_DIR, "device_manager.db"))
     Base.metadata.create_all(bind=engine)
     # Restore uploads from matching backup
@@ -1287,14 +1486,25 @@ def cancel_upgrade(db: Session = Depends(get_db), admin_user: User = Depends(req
 @app.get("/api/dashboard")
 def get_dashboard(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     vis = _visible_devices_query(db, current_user).subquery()
+    visible_ids = db.query(vis.c.id)
     dc = db.query(func.count(vis.c.id)).scalar() or 0
-    ac = db.query(func.count(DeviceAccount.id)).filter(DeviceAccount.device_id.in_(db.query(vis.c.id))).scalar() or 0
+    ac = db.query(func.count(DeviceAccount.id)).filter(DeviceAccount.device_id.in_(visible_ids)).scalar() or 0
     uc = db.query(func.count(User.id)).scalar() or 0
+    network_count = db.query(func.count(Device.id)).filter(
+        Device.id.in_(visible_ids), Device.is_network_involved == True
+    ).scalar() or 0
     today = beijing_now().replace(hour=0, minute=0, second=0, microsecond=0)
     tl = db.query(func.count(AuditLog.id)).filter(AuditLog.created_at >= today).scalar() or 0
     ts = {}
-    for t, c in db.query(Device.device_type, func.count(Device.id)).filter(Device.id.in_(db.query(vis.c.id))).group_by(Device.device_type).all():
+    for t, c in db.query(Device.device_type, func.count(Device.id)).filter(Device.id.in_(visible_ids)).group_by(Device.device_type).all():
         ts[str(t)] = c
+    # Last 7 days activity, oldest first (for the dashboard sparkline).
+    week_start = today - timedelta(days=6)
+    buckets = {(week_start + timedelta(days=i)).date(): 0 for i in range(7)}
+    for (created_at,) in db.query(AuditLog.created_at).filter(AuditLog.created_at >= week_start).all():
+        if created_at and created_at.date() in buckets:
+            buckets[created_at.date()] += 1
+    weekly_logs = [buckets[(week_start + timedelta(days=i)).date()] for i in range(7)]
     # Recent activity (audit details are admin-only)
     recent_logs = []
     if current_user.role == "admin":
@@ -1307,7 +1517,7 @@ def get_dashboard(db: Session = Depends(get_db), current_user: User = Depends(ge
     # 弱密码账户统计（对可见设备账户解密后评分）
     weak_count = 0
     acct_rows = db.query(DeviceAccount.password_encrypted).filter(
-        DeviceAccount.device_id.in_(db.query(vis.c.id))
+        DeviceAccount.device_id.in_(visible_ids)
     ).all()
     for (enc,) in acct_rows:
         try:
@@ -1316,8 +1526,43 @@ def get_dashboard(db: Session = Depends(get_db), current_user: User = Depends(ge
         except Exception:
             continue
     return {"device_count": dc, "account_count": ac, "user_count": uc,
+            "network_device_count": network_count,
             "today_logs": tl, "type_stats": ts, "recent_logs": recent_logs,
-            "weak_password_count": weak_count}
+            "weekly_logs": weekly_logs, "weak_password_count": weak_count}
+
+
+@app.get("/api/security/weak-passwords")
+def list_weak_passwords(limit: int = Query(50, ge=1, le=200),
+                        db: Session = Depends(get_db),
+                        current_user: User = Depends(require_secret_access)):
+    """List weak accounts for roles allowed to handle secrets (no plaintext returned)."""
+    vis = _visible_devices_query(db, current_user).subquery()
+    rows = (
+        db.query(DeviceAccount, Device)
+        .join(Device, Device.id == DeviceAccount.device_id)
+        .filter(Device.id.in_(db.query(vis.c.id)))
+        .all()
+    )
+    items = []
+    for account, device in rows:
+        try:
+            strength = check_password_strength(decrypt_password(account.password_encrypted))
+        except Exception:
+            continue
+        if strength.level != "weak":
+            continue
+        items.append({
+            "device_id": device.id,
+            "device_name": device.name,
+            "account_id": account.id,
+            "account_name": account.username,
+            "score": strength.score,
+            "level": strength.level,
+            "feedback": strength.feedback,
+            "updated_at": account.updated_at.isoformat() if account.updated_at else "",
+        })
+    items.sort(key=lambda item: (item["score"], item["updated_at"]))
+    return {"total": len(items), "items": items[:limit]}
 
 
 # ---- Static files ----

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Table, Button, Input, Select, Space, Tag, Card, Popconfirm, message, Tooltip, Grid, Pagination,
   Segmented, Checkbox, Row, Col, Badge,
@@ -8,13 +8,19 @@ import {
   PlusOutlined, SearchOutlined, EditOutlined, DeleteOutlined, ExportOutlined,
   ImportOutlined, ReloadOutlined, EyeOutlined, CloudServerOutlined, AppstoreOutlined,
   UnorderedListOutlined, WarningOutlined, UserOutlined, GlobalOutlined, ClockCircleOutlined,
+  FilterOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../api/client';
 import DeviceModal from '../components/DeviceModal';
 import { PageHeader, EmptyState } from '../components/ui';
-import { TYPE_COLORS, TYPE_GRADIENTS, TYPE_ICONS, LEVEL_COLORS, canEditDevice } from '../constants';
+import {
+  TYPE_COLORS, TYPE_GRADIENTS, TYPE_ICONS, LEVEL_COLORS, LEVEL_NUM,
+  canEditDevice, canImportDevices,
+} from '../constants';
+import { useDebouncedValue } from '../hooks/useDebounce';
+import { downloadBlob, formatDateTime, getErrorMessage, getStoredUser } from '../utils';
 
 interface Device {
   id: number;
@@ -32,10 +38,14 @@ interface Device {
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 
 export default function DeviceList() {
+  const [params, setParams] = useSearchParams();
+  const [searchInput, setSearchInput] = useState(params.get('keyword') || '');
+  const search = useDebouncedValue(searchInput.trim(), 350);
+  const [typeFilter, setTypeFilter] = useState(params.get('type') || '');
+  const [levelFilter, setLevelFilter] = useState(params.get('level') || '');
+  const [networkFilter, setNetworkFilter] = useState(params.get('network') || '');
   const [devices, setDevices] = useState<Device[]>([]);
   const [loading, setLoading] = useState(false);
-  const [search, setSearch] = useState('');
-  const [typeFilter, setTypeFilter] = useState<string>('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [total, setTotal] = useState(0);
@@ -47,52 +57,109 @@ export default function DeviceList() {
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
   const [view, setView] = useState<'table' | 'card'>('table');
   const navigate = useNavigate();
-  const user = useMemo(() => JSON.parse(localStorage.getItem('user') || '{}'), []);
-  const canEdit = user.role === 'admin' || user.role === 'editor';
+  const user = useMemo(() => getStoredUser(), []);
+  const canImport = canImportDevices(user.role);
   const screens = useBreakpoint();
   const isMobile = !screens.md;
+  const reqSeq = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     api
       .get('/config/device_types')
       .then((r) => {
-        const vals = r.data?.map((i: any) => i.value) || [];
+        const vals = r.data?.map((i: { value: string }) => i.value) || [];
         setTypeOptions((prev) => [...new Set([...prev, ...vals])]);
       })
       .catch(() => {});
   }, []);
 
+  // 从全局搜索跳转过来时直接打开设备详情
+  useEffect(() => {
+    const focus = params.get('focus');
+    if (!focus) return;
+    const id = Number(focus);
+    if (Number.isFinite(id)) {
+      setDetailId(id);
+      setModalOpen(true);
+    }
+  }, [params]);
+
+  // 筛选条件同步到地址栏，刷新/返回后可保留
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (search) next.set('keyword', search);
+    if (typeFilter) next.set('type', typeFilter);
+    if (levelFilter) next.set('level', levelFilter);
+    if (networkFilter) next.set('network', networkFilter);
+    if (next.toString() !== params.toString()) {
+      setParams(next, { replace: true });
+    }
+  }, [search, typeFilter, levelFilter, networkFilter, params, setParams]);
+
   const fetchDevices = useCallback(async () => {
+    const seq = ++reqSeq.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setLoading(true);
     try {
       const res = await api.get('/devices', {
+        signal: controller.signal,
         params: {
           keyword: search || undefined,
           device_type: typeFilter || undefined,
+          device_level: levelFilter || undefined,
+          network_involved: networkFilter ? networkFilter === 'true' : undefined,
           page,
           page_size: pageSize,
         },
       });
+      if (seq !== reqSeq.current) return;
       setDevices(res.data.items || []);
       setTotal(res.data.total || 0);
-    } catch {
-      message.error('获取设备列表失败');
+    } catch (err) {
+      const aborted = (err as { code?: string })?.code === 'ERR_CANCELED';
+      if (seq !== reqSeq.current || aborted) return;
+      message.error(getErrorMessage(err, '获取设备列表失败'));
     } finally {
-      setLoading(false);
+      if (seq === reqSeq.current) setLoading(false);
     }
-  }, [page, pageSize, search, typeFilter]);
+  }, [search, typeFilter, levelFilter, networkFilter, page, pageSize]);
 
   useEffect(() => {
     fetchDevices();
+    return () => abortRef.current?.abort();
   }, [fetchDevices]);
+
+  // 搜索词变化时回到第一页；翻页/筛选变化时清空勾选，避免误操作
+  useEffect(() => {
+    setPage(1);
+  }, [search]);
+
+  useEffect(() => {
+    setSelectedKeys([]);
+  }, [search, typeFilter, levelFilter, networkFilter, page, pageSize]);
+
+  const hasFilters = Boolean(search || typeFilter || levelFilter || networkFilter);
+
+  const resetFilters = () => {
+    setSearchInput('');
+    setTypeFilter('');
+    setLevelFilter('');
+    setNetworkFilter('');
+    setPage(1);
+  };
 
   const handleDelete = async (id: number) => {
     try {
       await api.delete('/devices/' + id);
       message.success('已删除');
-      fetchDevices();
-    } catch {
-      message.error('删除失败');
+      setSelectedKeys((prev) => prev.filter((k) => Number(k) !== id));
+      if (devices.length === 1 && page > 1) setPage(page - 1);
+      else void fetchDevices();
+    } catch (err) {
+      message.error(getErrorMessage(err, '删除失败'));
     }
   };
 
@@ -103,15 +170,10 @@ export default function DeviceList() {
         { format: 'xlsx', device_ids: ids && ids.length ? ids.map(Number) : undefined },
         { responseType: 'blob' },
       );
-      const url = URL.createObjectURL(new Blob([res.data]));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = '设备列表_' + new Date().toISOString().slice(0, 10) + '.xlsx';
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadBlob(res.data, '设备列表_' + new Date().toISOString().slice(0, 10) + '.xlsx');
       message.success(ids && ids.length ? `已导出 ${ids.length} 台选中设备` : '导出成功');
-    } catch {
-      message.error('导出失败');
+    } catch (err) {
+      message.error(getErrorMessage(err, '导出失败'));
     }
   };
 
@@ -119,20 +181,25 @@ export default function DeviceList() {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.xlsx,.xls';
-    input.onchange = async (e: any) => {
-      const file = e.target.files?.[0];
+    input.onchange = async (e: Event) => {
+      const file = (e.target as HTMLInputElement).files?.[0];
       if (!file) return;
       const fd = new FormData();
       fd.append('file', file);
       try {
         const res = await api.post('/import/xlsx', fd);
         message.success('导入完成：共 ' + res.data.total + ' 条，成功 ' + res.data.success);
-        fetchDevices();
-      } catch {
-        message.error('导入失败');
+        void fetchDevices();
+      } catch (err) {
+        message.error(getErrorMessage(err, '导入失败'));
       }
     };
     input.click();
+  };
+
+  const openDetail = (id: number) => {
+    setDetailId(id);
+    setModalOpen(true);
   };
 
   const columns: ColumnsType<Device> = [
@@ -222,9 +289,7 @@ export default function DeviceList() {
       dataIndex: 'updated_at',
       width: 160,
       render: (t: string) => (
-        <span style={{ color: 'var(--text-sub)', fontSize: 13 }}>
-          {t ? new Date(t).toLocaleString('zh-CN', { hour12: false }) : '-'}
-        </span>
+        <span style={{ color: 'var(--text-sub)', fontSize: 13 }}>{formatDateTime(t)}</span>
       ),
     },
     {
@@ -238,10 +303,8 @@ export default function DeviceList() {
               type="text"
               size="small"
               icon={<EyeOutlined />}
-              onClick={() => {
-                setDetailId(record.id);
-                setModalOpen(true);
-              }}
+              aria-label="查看详情"
+              onClick={() => openDetail(record.id)}
             />
           </Tooltip>
           {canEditDevice(user.role, record.device_level) && (
@@ -251,12 +314,13 @@ export default function DeviceList() {
                   type="text"
                   size="small"
                   icon={<EditOutlined />}
+                  aria-label="编辑设备"
                   onClick={() => navigate('/devices/' + record.id + '/edit')}
                 />
               </Tooltip>
               <Popconfirm title="确定删除此设备？" description="删除后不可恢复" onConfirm={() => handleDelete(record.id)}>
                 <Tooltip title="删除">
-                  <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+                  <Button type="text" size="small" danger icon={<DeleteOutlined />} aria-label="删除设备" />
                 </Tooltip>
               </Popconfirm>
             </>
@@ -287,6 +351,7 @@ export default function DeviceList() {
             checked={selectedKeys.includes(d.id)}
             onChange={(e) => toggleSelect(d.id, e.target.checked)}
             style={{ marginTop: 4 }}
+            aria-label={`选择 ${d.name}`}
           />
           <span
             className="icon-badge"
@@ -338,20 +403,12 @@ export default function DeviceList() {
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <ClockCircleOutlined style={{ color: 'var(--text-muted)' }} />
-            <span>{d.updated_at ? new Date(d.updated_at).toLocaleString('zh-CN', { hour12: false }) : '-'}</span>
+            <span>{formatDateTime(d.updated_at)}</span>
           </div>
         </div>
 
         <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
-          <Button
-            size="small"
-            block
-            icon={<EyeOutlined />}
-            onClick={() => {
-              setDetailId(d.id);
-              setModalOpen(true);
-            }}
-          >
+          <Button size="small" block icon={<EyeOutlined />} onClick={() => openDetail(d.id)}>
             详情
           </Button>
           {editable && (
@@ -361,7 +418,7 @@ export default function DeviceList() {
           )}
           {editable && (
             <Popconfirm title="确定删除此设备？" description="删除后不可恢复" onConfirm={() => handleDelete(d.id)}>
-              <Button size="small" danger icon={<DeleteOutlined />} />
+              <Button size="small" danger icon={<DeleteOutlined />} aria-label="删除设备" />
             </Popconfirm>
           )}
         </div>
@@ -377,12 +434,12 @@ export default function DeviceList() {
         subtitle={`共 ${total} 台设备 · 内网账号密码集中管理`}
         extra={
           <>
-            {canEdit && (
+            {canImport && (
               <Button icon={<ImportOutlined />} onClick={handleImport}>
                 批量导入
               </Button>
             )}
-            <Button icon={<ExportOutlined />} onClick={() => handleExport()}>
+            <Button icon={<ExportOutlined />} onClick={() => handleExport()} disabled={total === 0}>
               导出
             </Button>
             <Button type="primary" className="gradient-btn" icon={<PlusOutlined />} onClick={() => navigate('/devices/new')}>
@@ -396,13 +453,10 @@ export default function DeviceList() {
         <div className="toolbar">
           <Space wrap>
             <Input
-              placeholder="搜索名称 / IP / MAC"
+              placeholder="搜索名称 / IP / MAC / 账号"
               prefix={<SearchOutlined />}
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setPage(1);
-              }}
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
               allowClear
               style={{ width: 236 }}
             />
@@ -417,11 +471,47 @@ export default function DeviceList() {
               }}
               options={typeOptions.map((t) => ({ label: t, value: t }))}
             />
+            <Select
+              placeholder="设备分级"
+              value={levelFilter || undefined}
+              allowClear
+              style={{ width: 128 }}
+              onChange={(v) => {
+                setLevelFilter(v || '');
+                setPage(1);
+              }}
+              suffixIcon={<FilterOutlined />}
+              options={Object.keys(LEVEL_NUM).map((lv) => ({ label: lv, value: lv }))}
+            />
+            <Select
+              placeholder="涉网属性"
+              value={networkFilter || undefined}
+              allowClear
+              style={{ width: 128 }}
+              onChange={(v) => {
+                setNetworkFilter(v || '');
+                setPage(1);
+              }}
+              options={[
+                { label: '涉网设备', value: 'true' },
+                { label: '非涉网设备', value: 'false' },
+              ]}
+            />
             <Tooltip title="刷新列表">
-              <Button icon={<ReloadOutlined />} onClick={fetchDevices} />
+              <Button icon={<ReloadOutlined />} onClick={() => void fetchDevices()} aria-label="刷新列表" />
             </Tooltip>
+            {hasFilters && (
+              <Button type="link" size="small" onClick={resetFilters}>
+                重置筛选
+              </Button>
+            )}
           </Space>
           <Space wrap>
+            {hasFilters && (
+              <Tag color="blue" style={{ paddingInline: 10, height: 26, lineHeight: '24px' }}>
+                筛选到 {total} 台
+              </Tag>
+            )}
             {selectedKeys.length > 0 && (
               <>
                 <Tag color="blue" style={{ paddingInline: 10, height: 26, lineHeight: '24px' }}>
@@ -436,14 +526,14 @@ export default function DeviceList() {
               </>
             )}
             {!isMobile && (
-            <Segmented
-              value={view}
-              onChange={(v) => setView(v as 'table' | 'card')}
-              options={[
-                { label: '表格', value: 'table', icon: <UnorderedListOutlined /> },
-                { label: '卡片', value: 'card', icon: <AppstoreOutlined /> },
-              ]}
-            />
+              <Segmented
+                value={view}
+                onChange={(v) => setView(v as 'table' | 'card')}
+                options={[
+                  { label: '表格', value: 'table', icon: <UnorderedListOutlined /> },
+                  { label: '卡片', value: 'card', icon: <AppstoreOutlined /> },
+                ]}
+              />
             )}
           </Space>
         </div>
@@ -477,10 +567,10 @@ export default function DeviceList() {
               emptyText: (
                 <EmptyState
                   icon={<CloudServerOutlined />}
-                  title="暂无设备"
-                  description="还没有录入任何设备，先添加一台试试"
-                  actionText={canEdit ? '添加设备' : undefined}
-                  onAction={() => navigate('/devices/new')}
+                  title={hasFilters ? '没有匹配的设备' : '暂无设备'}
+                  description={hasFilters ? '尝试调整搜索关键词或筛选条件' : '还没有录入任何设备，先添加一台试试'}
+                  actionText={hasFilters ? '重置筛选' : '添加设备'}
+                  onAction={hasFilters ? resetFilters : () => navigate('/devices/new')}
                 />
               ),
             }}
@@ -500,19 +590,21 @@ export default function DeviceList() {
             <Card className="glass-card">
               <EmptyState
                 icon={<CloudServerOutlined />}
-                title="暂无设备"
-                description="还没有录入任何设备，先添加一台试试"
-                actionText={canEdit ? '添加设备' : undefined}
-                onAction={() => navigate('/devices/new')}
+                title={hasFilters ? '没有匹配的设备' : '暂无设备'}
+                description={hasFilters ? '尝试调整搜索关键词或筛选条件' : '还没有录入任何设备，先添加一台试试'}
+                actionText={hasFilters ? '重置筛选' : '添加设备'}
+                onAction={hasFilters ? resetFilters : () => navigate('/devices/new')}
               />
             </Card>
           ) : (
             <>
-              <Row gutter={[16, 16]}>{devices.map((d, i) => (
-                <Col xs={24} sm={12} xl={8} key={d.id}>
-                  {deviceCard(d, i)}
-                </Col>
-              ))}</Row>
+              <Row gutter={[16, 16]}>
+                {devices.map((d, i) => (
+                  <Col xs={24} sm={12} xl={8} key={d.id}>
+                    {deviceCard(d, i)}
+                  </Col>
+                ))}
+              </Row>
               {total > pageSize && (
                 <Pagination
                   size="small"

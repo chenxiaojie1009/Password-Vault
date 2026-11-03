@@ -1,70 +1,99 @@
-import { useState, useEffect, useMemo } from 'react';
-import { Card, Row, Col, Tag, Skeleton, Grid, Button, Tooltip } from 'antd';
+import { useState, useEffect, useMemo, useCallback } from 'react';
+import { Card, Row, Col, Tag, Skeleton, Grid, Button, Tooltip, Modal, Table, Alert, message } from 'antd';
 import {
   CloudServerOutlined, KeyOutlined, TeamOutlined, FileDoneOutlined,
   DashboardOutlined, ArrowRightOutlined, PlusOutlined, HistoryOutlined,
   CloudServerOutlined as BackupIcon, RocketOutlined, SafetyCertificateOutlined,
-  WarningOutlined, ThunderboltOutlined, AuditOutlined,
+  WarningOutlined, ThunderboltOutlined, AuditOutlined, LockOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import dayjs from 'dayjs';
 import api from '../api/client';
 import { PageHeader, StatCard, DonutChart, EmptyState, SectionCard } from '../components/ui';
-import { TYPE_COLORS, ACTION_META, STAT_GRADIENTS } from '../constants';
+import {
+  TYPE_COLORS, ACTION_META, STAT_GRADIENTS, TYPE_HEX, CHART_FALLBACK_HEX, canRevealSecrets,
+} from '../constants';
+import { formatDateTime, getErrorMessage, getStoredUser, relativeTime } from '../utils';
 
 const { useBreakpoint } = Grid;
 
-const TYPE_HEX: Record<string, string> = {
-  服务器: '#3b82f6',
-  交换机: '#10b981',
-  纵加设备: '#f59e0b',
-  路由器: '#8b5cf6',
-  防火墙: '#ef4444',
-  存储设备: '#06b6d4',
-  工作站: '#6366f1',
-  其他: '#94a3b8',
-};
-const FALLBACK_HEX = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ef4444', '#06b6d4', '#6366f1', '#ec4899'];
+interface WeakAccount {
+  device_id: number;
+  device_name: string;
+  account_id: number;
+  account_name: string;
+  score: number;
+  level: string;
+  feedback: string;
+  updated_at?: string;
+}
 
 interface DashData {
   device_count: number;
   account_count: number;
   user_count: number;
   today_logs: number;
+  network_device_count?: number;
   weak_password_count?: number;
   type_stats: Record<string, number>;
+  weekly_logs?: number[];
   recent_logs: {
     id: number; username: string; action: string; target_type: string; detail: string; created_at: string;
   }[];
 }
 
-/** 相对时间：刚刚 / n 分钟前 / n 小时前 / 日期 */
-function timeAgo(value: string) {
-  const t = dayjs(value);
-  const diff = dayjs().diff(t, 'minute');
-  if (diff < 1) return '刚刚';
-  if (diff < 60) return `${diff} 分钟前`;
-  if (diff < 60 * 24) return `${Math.floor(diff / 60)} 小时前`;
-  if (diff < 60 * 24 * 7) return `${Math.floor(diff / (60 * 24))} 天前`;
-  return t.format('MM-DD HH:mm');
-}
-
 export default function Dashboard() {
   const [data, setData] = useState<DashData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [weakOpen, setWeakOpen] = useState(false);
+  const [weakLoading, setWeakLoading] = useState(false);
+  const [weakItems, setWeakItems] = useState<WeakAccount[]>([]);
+  const [weakTotal, setWeakTotal] = useState(0);
   const navigate = useNavigate();
   const screens = useBreakpoint();
   const isMobile = !screens.md;
-  const user = useMemo(() => JSON.parse(localStorage.getItem('user') || '{}'), []);
+  const user = useMemo(() => getStoredUser(), []);
   const isAdmin = user.role === 'admin';
+  const revealAllowed = canRevealSecrets(user.role);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError(false);
+    try {
+      const res = await api.get('/dashboard');
+      setData(res.data);
+    } catch (err) {
+      setLoadError(true);
+      message.error(getErrorMessage(err, '统计数据加载失败'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    api
-      .get('/dashboard')
-      .then((res) => setData(res.data))
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, []);
+    void load();
+  }, [load]);
+
+  const openWeakPasswords = async () => {
+    if (!revealAllowed) {
+      message.info('当前账号没有查看密码的权限，请联系管理员处理弱密码账户');
+      return;
+    }
+    setWeakOpen(true);
+    setWeakLoading(true);
+    try {
+      const res = await api.get('/security/weak-passwords', { params: { limit: 100 } });
+      setWeakItems(res.data?.items || []);
+      setWeakTotal(res.data?.total ?? 0);
+    } catch (err) {
+      setWeakItems([]);
+      setWeakTotal(0);
+      message.error(getErrorMessage(err, '获取弱密码列表失败'));
+    } finally {
+      setWeakLoading(false);
+    }
+  };
 
   const hour = dayjs().hour();
   const greeting = hour < 6 ? '凌晨好' : hour < 11 ? '早上好' : hour < 14 ? '中午好' : hour < 18 ? '下午好' : '晚上好';
@@ -73,6 +102,8 @@ export default function Dashboard() {
   const typeEntries = Object.entries(data?.type_stats || {}).sort((a, b) => b[1] - a[1]);
   const totalDevices = data?.device_count || 0;
   const lastLog = data?.recent_logs?.[0];
+  const weakCount = data?.weak_password_count ?? 0;
+  const weekly = data?.weekly_logs || [];
 
   const stats = [
     {
@@ -80,7 +111,9 @@ export default function Dashboard() {
       value: data?.device_count ?? 0,
       icon: <CloudServerOutlined />,
       gradient: STAT_GRADIENTS.blue,
-      hint: typeEntries.length ? `涵盖 ${typeEntries.length} 种设备类型` : '暂无设备',
+      hint: typeEntries.length
+        ? `${typeEntries.length} 种类型${data?.network_device_count ? ` · ${data.network_device_count} 台涉网` : ''}`
+        : '暂无设备',
       onClick: () => navigate('/devices'),
     },
     {
@@ -104,13 +137,14 @@ export default function Dashboard() {
       value: data?.today_logs ?? 0,
       icon: <FileDoneOutlined />,
       gradient: STAT_GRADIENTS.candy,
-      hint: lastLog ? `最近 ${timeAgo(lastLog.created_at)}` : '今日暂无操作',
+      hint: lastLog ? `最近 ${relativeTime(lastLog.created_at)}` : '今日暂无操作',
+      spark: weekly.length > 1 ? weekly : undefined,
       onClick: isAdmin ? () => navigate('/audit') : undefined,
     },
   ];
 
   const quickActions = [
-    { key: 'new', title: '添加设备', desc: '录入新的设备与账号密码', icon: <PlusOutlined />, grad: STAT_GRADIENTS.blue, to: '/devices/new', show: user.role !== 'viewer' },
+    { key: 'new', title: '添加设备', desc: '录入新的设备与账号密码', icon: <PlusOutlined />, grad: STAT_GRADIENTS.blue, to: '/devices/new', show: true },
     { key: 'history', title: '密码历史', desc: '查看历次改密记录与旧密码', icon: <HistoryOutlined />, grad: STAT_GRADIENTS.cyan, to: '/history', show: true },
     { key: 'audit', title: '审计日志', desc: '登录与操作行为全程留痕', icon: <AuditOutlined />, grad: STAT_GRADIENTS.mint, to: '/audit', show: isAdmin },
     { key: 'backup', title: '备份与还原', desc: '手动备份或回滚历史数据', icon: <BackupIcon />, grad: STAT_GRADIENTS.candy, to: '/backup', show: isAdmin },
@@ -150,6 +184,21 @@ export default function Dashboard() {
     <div>
       <PageHeader icon={<DashboardOutlined />} title="数据概览" subtitle="设备与账号集中管理总览" />
 
+      {loadError && (
+        <Alert
+          type="error"
+          showIcon
+          message="统计数据加载失败"
+          description="请检查服务状态或网络连接，然后重试。"
+          action={
+            <Button size="small" onClick={() => void load()}>
+              重试
+            </Button>
+          }
+          style={{ marginBottom: 16 }}
+        />
+      )}
+
       {/* 问候 Hero */}
       <Card
         className="glass-card top-sheen"
@@ -184,11 +233,9 @@ export default function Dashboard() {
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            {user.role !== 'viewer' && (
-              <Button type="primary" className="gradient-btn" icon={<PlusOutlined />} onClick={() => navigate('/devices/new')}>
-                添加设备
-              </Button>
-            )}
+            <Button type="primary" className="gradient-btn" icon={<PlusOutlined />} onClick={() => navigate('/devices/new')}>
+              添加设备
+            </Button>
             <Button icon={<HistoryOutlined />} onClick={() => navigate('/history')}>
               密码历史
             </Button>
@@ -197,7 +244,7 @@ export default function Dashboard() {
       </Card>
 
       {/* 弱密码提醒 */}
-      {(data?.weak_password_count ?? 0) > 0 && (
+      {weakCount > 0 && (
         <div
           style={{
             display: 'flex',
@@ -209,6 +256,7 @@ export default function Dashboard() {
             background: 'linear-gradient(100deg, rgba(245,158,11,0.14), rgba(239,68,68,0.1))',
             border: '1px solid rgba(245,158,11,0.32)',
             animation: 'fadeInUp .5s .05s cubic-bezier(0.22,1,0.36,1) both',
+            flexWrap: 'wrap',
           }}
         >
           <span
@@ -217,16 +265,21 @@ export default function Dashboard() {
           >
             <WarningOutlined />
           </span>
-          <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ flex: 1, minWidth: 200 }}>
             <div style={{ fontWeight: 600, fontSize: 14 }}>
-              发现 <span style={{ color: '#dc2626' }}>{data?.weak_password_count}</span> 个弱密码账户
+              发现 <span style={{ color: '#dc2626' }}>{weakCount}</span> 个弱密码账户
             </div>
             <div style={{ color: 'var(--text-sub)', fontSize: 12.5, marginTop: 2 }}>
               建议尽快改为强密码（至少 8 位，包含大小写字母、数字与特殊字符）
             </div>
           </div>
-          <Button size="small" type="text" icon={<ArrowRightOutlined />} onClick={() => navigate('/devices')}>
-            去处理
+          <Button
+            size="small"
+            type="text"
+            icon={revealAllowed ? <ArrowRightOutlined /> : <LockOutlined />}
+            onClick={() => void openWeakPasswords()}
+          >
+            {revealAllowed ? '查看并处理' : '联系管理员'}
           </Button>
         </div>
       )}
@@ -254,7 +307,7 @@ export default function Dashboard() {
                 icon={<CloudServerOutlined />}
                 title="暂无设备"
                 description="添加第一台设备后，这里会显示类型分布"
-                actionText={user.role !== 'viewer' ? '添加设备' : undefined}
+                actionText="添加设备"
                 onAction={() => navigate('/devices/new')}
               />
             ) : (
@@ -263,7 +316,7 @@ export default function Dashboard() {
                   data={typeEntries.map(([label, value], i) => ({
                     label,
                     value,
-                    color: TYPE_HEX[label] || FALLBACK_HEX[i % FALLBACK_HEX.length],
+                    color: TYPE_HEX[label] || CHART_FALLBACK_HEX[i % CHART_FALLBACK_HEX.length],
                   }))}
                   size={isMobile ? 160 : 178}
                   centerValue={totalDevices}
@@ -271,7 +324,7 @@ export default function Dashboard() {
                 />
                 <div style={{ flex: 1, minWidth: 210 }}>
                   {typeEntries.map(([t, c], i) => {
-                    const hex = TYPE_HEX[t] || FALLBACK_HEX[i % FALLBACK_HEX.length];
+                    const hex = TYPE_HEX[t] || CHART_FALLBACK_HEX[i % CHART_FALLBACK_HEX.length];
                     const percent = totalDevices ? Math.round((c / totalDevices) * 100) : 0;
                     return (
                       <div key={t} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '7px 0' }}>
@@ -359,7 +412,7 @@ export default function Dashboard() {
                         </Tooltip>
                       </div>
                       <span style={{ color: 'var(--text-muted)', fontSize: 12, whiteSpace: 'nowrap' }}>
-                        {timeAgo(log.created_at)}
+                        {relativeTime(log.created_at)}
                       </span>
                     </div>
                   );
@@ -381,7 +434,7 @@ export default function Dashboard() {
           </div>
           <Row gutter={[16, 16]}>
             {quickActions.map((a, i) => (
-              <Col xs={24} sm={12} lg={6} key={a.key}>
+              <Col xs={24} sm={12} xl={8} xxl={6} key={a.key}>
                 <Card
                   className="glass-card hover-lift top-sheen"
                   onClick={() => navigate(a.to)}
@@ -407,6 +460,84 @@ export default function Dashboard() {
           </Row>
         </div>
       )}
+
+      {/* 弱密码明细 */}
+      <Modal
+        title={
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <WarningOutlined style={{ color: '#f59e0b' }} /> 弱密码账户（{weakTotal}）
+          </span>
+        }
+        open={weakOpen}
+        onCancel={() => setWeakOpen(false)}
+        footer={null}
+        width={760}
+      >
+        <div style={{ color: 'var(--text-sub)', fontSize: 12.5, marginBottom: 12 }}>
+          仅展示已解密并完成强度评分的账户，不返回密码明文；建议优先更换为 8 位以上、含大小写与特殊字符的密码。
+        </div>
+        <Table
+          rowKey="account_id"
+          size="small"
+          loading={weakLoading}
+          dataSource={weakItems}
+          pagination={false}
+          scroll={{ x: 620 }}
+          columns={[
+            { title: '设备', dataIndex: 'device_name', width: 170, ellipsis: true },
+            { title: '账号', dataIndex: 'account_name', width: 140, render: (v: string) => <Tag color="geekblue">{v}</Tag> },
+            {
+              title: '强度',
+              dataIndex: 'level',
+              width: 88,
+              render: (v: string) => (
+                <Tag color={v === 'weak' ? 'red' : v === 'fair' ? 'orange' : 'blue'}>
+                  {v === 'weak' ? '弱' : v === 'fair' ? '一般' : '良好'}
+                </Tag>
+              ),
+            },
+            { title: '建议', dataIndex: 'feedback', ellipsis: true },
+            {
+              title: '更新时间',
+              dataIndex: 'updated_at',
+              width: 140,
+              render: (v: string) => <span style={{ fontSize: 12.5, color: 'var(--text-sub)' }}>{formatDateTime(v)}</span>,
+            },
+            {
+              title: '',
+              width: 76,
+              align: 'right',
+              render: (_: unknown, record: WeakAccount) => (
+                <Button
+                  type="link"
+                  size="small"
+                  onClick={() => {
+                    setWeakOpen(false);
+                    navigate(`/devices/${record.device_id}/edit`);
+                  }}
+                >
+                  去处理
+                </Button>
+              ),
+            },
+          ]}
+          locale={{
+            emptyText: (
+              <EmptyState
+                icon={<SafetyCertificateOutlined />}
+                title="没有弱密码账户"
+                description="当前可见设备的密码强度均达标"
+                compact
+              />
+            ),
+          }}
+        />
+        {weakTotal > weakItems.length && (
+          <div style={{ color: 'var(--text-muted)', fontSize: 12, marginTop: 10 }}>
+            仅展示前 {weakItems.length} 条，请逐设备检查剩余 {weakTotal - weakItems.length} 个账户。
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }
