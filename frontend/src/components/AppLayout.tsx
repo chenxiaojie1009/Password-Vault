@@ -80,7 +80,9 @@ function HeaderClock() {
 
 export default function AppLayout() {
   const [collapsed, setCollapsed] = useState(false);
+  // WebView 可能用宽视口显示；平板/小窗/横向窄屏改为抽屉导航，避免固定侧栏挤占列表。
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 991px), (max-height: 500px) and (pointer: coarse)').matches);
   const [pwdModalOpen, setPwdModalOpen] = useState(false);
   const [pwdForm] = Form.useForm();
   const [quickNav, setQuickNav] = useState<string | undefined>(undefined);
@@ -98,6 +100,28 @@ export default function AppLayout() {
   useEffect(() => {
     if (!authed) navigate('/login');
   }, [authed, navigate]);
+
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 991px), (max-height: 500px) and (pointer: coarse)');
+    const sync = () => {
+      setCompact(query.matches || document.documentElement.clientWidth < 900);
+      const header = document.getElementById('app-header');
+      if (header) document.documentElement.style.setProperty('--detail-header-height', `${header.offsetHeight}px`);
+    };
+    sync();
+    const style = document.documentElement.style;
+    const observer = new ResizeObserver(sync);
+    const header = document.getElementById('app-header');
+    if (header) observer.observe(header);
+    query.addEventListener('change', sync);
+    window.addEventListener('resize', sync);
+    return () => {
+      observer.disconnect();
+      query.removeEventListener('change', sync);
+      window.removeEventListener('resize', sync);
+      style.removeProperty('--detail-header-height');
+    };
+  }, []);
 
   // Ctrl/Cmd + K 聚焦快速搜索
   useEffect(() => {
@@ -312,7 +336,7 @@ export default function AppLayout() {
 
   return (
     <Layout style={{ minHeight: '100vh', background: 'transparent' }}>
-      {isMobile ? (
+      {compact ? (
         <Drawer
           placement="left"
           width={248}
@@ -347,8 +371,9 @@ export default function AppLayout() {
         </Sider>
       )}
 
-      <Layout style={{ background: 'transparent' }}>
+      <Layout style={{ background: 'transparent', minWidth: 0 }}>
         <Header
+          id="app-header"
           className="app-header"
           style={{
             padding: isMobile ? '0 12px' : '0 22px',
@@ -367,7 +392,7 @@ export default function AppLayout() {
             <Button
               type="text"
               icon={isMobile || collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-              onClick={() => (isMobile ? setDrawerOpen(true) : setCollapsed(!collapsed))}
+              onClick={() => (compact ? setDrawerOpen(true) : setCollapsed(!collapsed))}
               style={{ fontSize: 16 }}
               aria-label="切换导航"
             />
@@ -392,12 +417,12 @@ export default function AppLayout() {
                   : []),
                 { title: <span style={{ color: 'var(--text)', fontWeight: 600 }}>{pageMeta.title}</span> },
               ]}
-              style={{ fontSize: 13 }}
+              style={{ fontSize: 13, minWidth: 0 }}
             />
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            {!isMobile && (
+            {screens.xl && (
               <Select
                 ref={searchRef}
                 showSearch
@@ -423,7 +448,7 @@ export default function AppLayout() {
                 value={quickNav}
               />
             )}
-            {!isMobile && <HeaderClock />}
+            {screens.xl && <HeaderClock />}
             <Dropdown menu={{ items: userMenuItems, onClick: handleUserMenu }} placement="bottomRight">
               <Button
                 type="text"
@@ -445,17 +470,17 @@ export default function AppLayout() {
 
         <Content
           style={{
-            margin: isMobile ? 0 : 18,
-            marginBottom: isMobile ? 8 : 24,
-            padding: isMobile ? '14px 12px 20px' : '22px 24px 28px',
-            borderRadius: isMobile ? 0 : 'var(--radius-lg)',
+            margin: compact ? 0 : 18,
+            marginBottom: compact ? 8 : 24,
+            padding: compact ? '14px 12px 20px' : '22px 24px 28px',
+            borderRadius: compact ? 0 : 'var(--radius-lg)',
             minHeight: 280,
             overflow: 'visible',
           }}
         >
           <div className="content-shell">
             {authed ? (
-              <div key={location.pathname} className="page-transition">
+              <div key={location.pathname} className={/^\/devices\/\d+$/.test(location.pathname) ? undefined : 'page-transition'}>
                 <Outlet />
               </div>
             ) : null}

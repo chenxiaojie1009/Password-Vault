@@ -23,11 +23,6 @@ export default class ErrorBoundary extends Component<Props, State> {
     console.error('[ErrorBoundary]', error, info.componentStack);
   }
 
-  private handleReload = (): void => {
-    this.setState({ hasError: false, message: '' });
-    window.location.reload();
-  };
-
   render() {
     if (!this.state.hasError) return this.props.children;
     return (
@@ -37,8 +32,8 @@ export default class ErrorBoundary extends Component<Props, State> {
           title="页面出现异常"
           subTitle={this.state.message}
           extra={[
-            <Button key="reload" type="primary" className="gradient-btn" onClick={this.handleReload}>
-              重新加载
+            <Button key="home" type="primary" className="gradient-btn" onClick={() => { window.location.hash = '#/'; }}>
+              返回数据概览
             </Button>,
           ]}
         />

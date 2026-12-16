@@ -10,12 +10,14 @@ interface Props {
   leading?: ReactNode;
   gradient?: string;
   style?: CSSProperties;
+  className?: string;
 }
 
 /** 统一的页面标题行：渐变图标 + 标题 + 副标题 + 操作区 */
-export default function PageHeader({ icon, title, subtitle, extra, leading, gradient, style }: Props) {
+export default function PageHeader({ icon, title, subtitle, extra, leading, gradient, style, className }: Props) {
   return (
     <div
+      className={className}
       style={{
         display: 'flex',
         alignItems: 'center',

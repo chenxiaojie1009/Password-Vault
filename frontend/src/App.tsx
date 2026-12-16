@@ -11,6 +11,7 @@ const Login = lazy(() => import('./pages/Login'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const DeviceList = lazy(() => import('./pages/DeviceList'));
 const DeviceForm = lazy(() => import('./pages/DeviceForm'));
+const DeviceDetail = lazy(() => import('./pages/DeviceDetailPage'));
 const PasswordHistory = lazy(() => import('./pages/PasswordHistory'));
 const AuditLog = lazy(() => import('./pages/AuditLog'));
 const UserManagement = lazy(() => import('./pages/UserManagement'));
@@ -28,6 +29,7 @@ function App() {
               <Route path="/" element={<Dashboard />} />
               <Route path="/devices" element={<DeviceList />} />
               <Route path="/devices/new" element={<DeviceForm />} />
+              <Route path="/devices/:id" element={<DeviceDetail />} />
               <Route path="/devices/:id/edit" element={<DeviceForm />} />
               <Route path="/history" element={<PasswordHistory />} />
               <Route path="/audit" element={<AuditLog />} />

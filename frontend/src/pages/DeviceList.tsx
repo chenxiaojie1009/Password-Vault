@@ -8,12 +8,13 @@ import {
   PlusOutlined, SearchOutlined, EditOutlined, DeleteOutlined, ExportOutlined,
   ImportOutlined, ReloadOutlined, EyeOutlined, CloudServerOutlined, AppstoreOutlined,
   UnorderedListOutlined, WarningOutlined, UserOutlined, GlobalOutlined, ClockCircleOutlined,
-  FilterOutlined,
+  FilterOutlined, ArrowLeftOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../api/client';
 import DeviceModal from '../components/DeviceModal';
+import ResponsiveSplit from '../components/ResponsiveSplit';
 import { PageHeader, EmptyState } from '../components/ui';
 import {
   TYPE_COLORS, TYPE_GRADIENTS, TYPE_ICONS, LEVEL_COLORS, LEVEL_NUM,
@@ -60,7 +61,9 @@ export default function DeviceList() {
   const user = useMemo(() => getStoredUser(), []);
   const canImport = canImportDevices(user.role);
   const screens = useBreakpoint();
-  const isMobile = !screens.md;
+  // 小于 lg（992px）用卡片：设备名和「详情 / 编辑 / 删除」同时可见；更宽用表格并把操作列固定在右侧
+  const isMobile = !screens.lg;
+  const isSplit = screens.xxl === true;
   const reqSeq = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -79,11 +82,16 @@ export default function DeviceList() {
     const focus = params.get('focus');
     if (!focus) return;
     const id = Number(focus);
-    if (Number.isFinite(id)) {
+    if (Number.isFinite(id) && id > 0) {
       setDetailId(id);
       setModalOpen(true);
+      setParams((prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete('focus');
+        return next;
+      }, { replace: true });
     }
-  }, [params]);
+  }, [params, setParams]);
 
   // 筛选条件同步到地址栏，刷新/返回后可保留
   useEffect(() => {
@@ -296,6 +304,7 @@ export default function DeviceList() {
       title: '操作',
       width: 132,
       align: 'right',
+      fixed: 'right',
       render: (_, record) => (
         <Space size={2}>
           <Tooltip title="查看详情">
@@ -426,7 +435,7 @@ export default function DeviceList() {
     );
   };
 
-  return (
+  const list = (
     <div>
       <PageHeader
         icon={<CloudServerOutlined />}
@@ -546,8 +555,7 @@ export default function DeviceList() {
             dataSource={devices}
             rowKey="id"
             loading={loading}
-            scroll={{ x: 1100 }}
-            sticky={{ offsetHeader: 62 }}
+            scroll={{ x: 1180 }}
             rowSelection={{ selectedRowKeys: selectedKeys, onChange: (keys) => setSelectedKeys(keys) }}
             pagination={{
               current: page,
@@ -627,16 +635,125 @@ export default function DeviceList() {
           )}
         </>
       )}
-
-      <DeviceModal
-        open={modalOpen}
-        detailId={detailId}
-        editId={null}
-        onClose={() => {
-          setModalOpen(false);
-          setDetailId(null);
-        }}
-      />
     </div>
+  );
+
+  const closeDetail = () => {
+    setModalOpen(false);
+    setDetailId(null);
+  };
+
+  // 宽度 <1600：保持原列表页（手机/平板卡片或带右固定操作列的表格）+ 弹窗详情。
+  if (!isSplit) {
+    return (
+      <>
+        {list}
+        {detailId && (
+          <DeviceModal open={modalOpen} detailId={detailId} editId={null} onClose={closeDetail} />
+        )}
+      </>
+    );
+  }
+
+  // 宽屏（≥1600）：左侧紧凑设备列表 + 右侧设备详情，名字、状态和操作同屏可见。
+  const selectedDevice = devices.find((d) => d.id === detailId);
+  const compactList = (
+    <div className="detail-list-inner">
+      <div className="detail-list-tools">
+        <Button icon={<ArrowLeftOutlined />} onClick={closeDetail}>设备列表</Button>
+        <Button type="primary" className="gradient-btn" icon={<PlusOutlined />} onClick={() => navigate('/devices/new')}>
+          添加设备
+        </Button>
+      </div>
+      {loading && devices.length === 0 ? (
+        <Card className="glass-card"><div style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)' }}>正在加载…</div></Card>
+      ) : devices.length === 0 ? (
+        <Card className="glass-card">
+          <EmptyState
+            icon={<CloudServerOutlined />}
+            title={hasFilters ? '没有匹配的设备' : '暂无设备'}
+            description={hasFilters ? '尝试调整搜索关键词或筛选条件' : '还没有录入任何设备，先添加一台试试'}
+            actionText={hasFilters ? '重置筛选' : '添加设备'}
+            onAction={hasFilters ? resetFilters : () => navigate('/devices/new')}
+          />
+        </Card>
+      ) : (
+        <div className="detail-device-list" aria-busy={loading}>
+          <div className="detail-device-list-meta">{loading ? '正在加载…' : (hasFilters ? `筛选到 ${total} 台` : `共 ${total} 台设备`)}</div>
+          {devices.map((d) => {
+            const editable = canEditDevice(user.role, d.device_level);
+            return (
+              <div
+                key={d.id}
+                className={`detail-device-row${d.id === detailId ? ' is-active' : ''}`}
+                onClick={() => openDetail(d.id)}
+              >
+                <span
+                  className="icon-badge"
+                  style={{ width: 32, height: 32, borderRadius: 10, fontSize: 15,
+                    background: TYPE_GRADIENTS[d.device_type] || TYPE_GRADIENTS.其他 }}
+                >
+                  {TYPE_ICONS[d.device_type] || TYPE_ICONS.其他}
+                </span>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="detail-device-name">
+                    {d.name}{d.is_network_involved && <WarningOutlined aria-label="涉网设备" />}
+                  </div>
+                  <div className="detail-device-sub">
+                    {d.device_type} · {d.ip_address || '未填写 IP'} · {d.device_level}
+                  </div>
+                </div>
+                <div className="detail-device-row-ops" onClick={(e) => e.stopPropagation()}>
+                  <Tooltip title="查看详情">
+                    <Button type="text" size="small" icon={<EyeOutlined />} aria-label="查看详情" onClick={() => openDetail(d.id)} />
+                  </Tooltip>
+                  {editable && (
+                    <Tooltip title="编辑">
+                      <Button type="text" size="small" icon={<EditOutlined />} aria-label="编辑设备"
+                        onClick={() => navigate('/devices/' + d.id + '/edit')} />
+                    </Tooltip>
+                  )}
+                  {editable && (
+                    <Popconfirm title="确定删除此设备？" description="删除后不可恢复" onConfirm={() => handleDelete(d.id)}>
+                      <Button type="text" size="small" danger icon={<DeleteOutlined />} aria-label="删除设备" />
+                    </Popconfirm>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {total > pageSize && (
+            <Pagination
+              simple
+              current={page}
+              pageSize={pageSize}
+              total={total}
+              onChange={(p) => setPage(p)}
+              className="detail-device-page"
+              aria-label="设备分页"
+            />
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <ResponsiveSplit
+      list={compactList}
+      detail={detailId ? (
+        <DeviceModal open={modalOpen} detailId={detailId} editId={null} onClose={closeDetail} />
+      ) : (
+        <Card className="glass-card">
+          <EmptyState
+            icon={<CloudServerOutlined />}
+            title={devices.length ? (selectedDevice ? '正在打开设备详情…' : '请选择一台设备') : '暂无可查看的设备'}
+            description={devices.length ? '点击左侧设备名称或查看按钮，右侧会显示账号、IP / MAC 和附件。' : '添加设备后可在此查看详细信息。'}
+            actionText={!devices.length ? '添加设备' : undefined}
+            onAction={() => navigate('/devices/new')}
+          />
+        </Card>
+      )}
+    />
   );
 }

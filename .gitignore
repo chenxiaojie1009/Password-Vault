@@ -43,3 +43,12 @@ android/app/build/
 android/local.properties
 android/device-manager.keystore
 android/*.keystore
+
+# HarmonyOS 工程构建产物与本地 IDE 配置
+harmony/.hvigor/
+harmony/.idea/
+harmony/oh_modules/
+harmony/entry/build/
+
+# 升级包体积较大，仓库不附带，需要时按版本自行打包（见 README）
+deploy/DeviceManager-upgrade-*.zip

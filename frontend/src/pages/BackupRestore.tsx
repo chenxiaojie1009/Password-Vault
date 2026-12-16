@@ -6,6 +6,7 @@ import {
 } from '@ant-design/icons';
 import api from '../api/client';
 import { PageHeader, EmptyState, SectionCard } from '../components/ui';
+import { downloadBlob, getErrorMessage } from '../utils';
 
 const { Text } = Typography;
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
@@ -26,6 +27,7 @@ const TIPS = [
 export default function BackupRestore() {
   const [backups, setBackups] = useState<BackupInfo[]>([]);
   const [loading, setLoading] = useState(false);
+  const [migrationBusy, setMigrationBusy] = useState(false);
 
   const fetchBackups = async () => {
     setLoading(true);
@@ -82,8 +84,36 @@ export default function BackupRestore() {
     try {
       await api.post('/backups/restore', fd);
       message.success('已还原，请手动重启服务');
-    } catch {
-      message.error('还原失败');
+    } catch (err) {
+      message.error(getErrorMessage(err, '还原失败'));
+    }
+    return false;
+  };
+
+  const handleExportMigration = async () => {
+    if (migrationBusy) return;
+    setMigrationBusy(true);
+    try {
+      const res = await api.get('/backups/migration/export', { responseType: 'blob' });
+      const d = new Date();
+      const p = (n: number) => String(n).padStart(2, '0');
+      const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+      downloadBlob(res.data, `DeviceManager-migration-${stamp}.zip`);
+    } catch (err) {
+      message.error(getErrorMessage(err, '导出迁移包失败'));
+    } finally {
+      setMigrationBusy(false);
+    }
+  };
+
+  const handleImportMigration = async (file: File): Promise<false> => {
+    const fd = new FormData();
+    fd.append('file', file);
+    try {
+      const res = await api.post('/backups/migration/import', fd);
+      message.success(res.data?.message || '迁移包已导入，请重启服务以生效');
+    } catch (err) {
+      message.error(getErrorMessage(err, '导入迁移包失败'));
     }
     return false;
   };
@@ -205,6 +235,24 @@ export default function BackupRestore() {
           </Space>
           <Text type="secondary" style={{ fontSize: 12.5 }}>
             备份目录：deploy\backups\ · 自动备份：每天凌晨 2:00 · 保留 30 份
+          </Text>
+        </div>
+      </Card>
+
+      <Card className="glass-card" style={{ marginBottom: 16 }} styles={{ body: { padding: 20 } }}>
+        <div className="toolbar">
+          <Space wrap>
+            <Button size="large" icon={<DownloadOutlined />} loading={migrationBusy} onClick={handleExportMigration}>
+              下载整包迁移
+            </Button>
+            <Upload accept=".zip" maxCount={1} showUploadList={false} beforeUpload={handleImportMigration as any}>
+              <Button size="large" icon={<CloudUploadOutlined />}>
+                导入整包迁移
+              </Button>
+            </Upload>
+          </Space>
+          <Text type="secondary" style={{ fontSize: 12.5 }}>
+            整包包含数据库、加密密钥 secret.key 和全部附件；换机后导入并重启，设备密码可正常解密。请妥善保管该文件。
           </Text>
         </div>
       </Card>

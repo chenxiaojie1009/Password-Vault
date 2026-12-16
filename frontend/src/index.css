@@ -628,7 +628,7 @@ body::before {
 }
 
 /* ---- 弹窗 / 抽屉 ---- */
-.ant-modal .ant-modal-content {
+.ant-modal .ant-modal-container {
   border-radius: var(--radius-lg) !important;
   padding: 22px 24px 20px;
   box-shadow: var(--shadow-lg);
@@ -917,7 +917,7 @@ body::before {
   .ant-card-body {
     padding: 16px !important;
   }
-  .ant-modal .ant-modal-content {
+  .ant-modal .ant-modal-container {
     padding: 18px 16px 16px;
   }
   /* 小屏降低毛玻璃开销，滚动更流畅 */
@@ -940,8 +940,261 @@ body::before {
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
-  .reveal {
+   .reveal {
     opacity: 1;
     transform: none;
   }
 }
+
+/* --------------------------------------------------------------------------
+   设备详情：左侧设备清单 + 独立可滚动详情 / 小屏进入单列
+   -------------------------------------------------------------------------- */
+.detail-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 780px;
+  gap: 16px;
+  align-items: start;
+}
+.detail-split .detail-list-pane {
+  position: sticky;
+  top: calc(var(--detail-header-height, 64px) + 6px);
+  max-height: calc(100dvh - var(--detail-header-height, 64px) - 24px);
+  overflow-y: auto;
+}
+.detail-split .detail-list-pane .glass-card { background: #fff !important; }
+.detail-split .detail-list-pane,.detail-single .glass-card { backdrop-filter: none; -webkit-backdrop-filter: none; }
+.detail-split .device-detail-modal .ant-modal-container,.detail-single .device-detail-modal .ant-modal-container {
+  background: #fff;
+  animation: none;
+  box-shadow: none;
+  padding-top: 18px;
+}
+.detail-split .device-detail-modal .ant-modal-header,.detail-single .device-detail-modal .ant-modal-header { display: none; }
+.detail-pane .ant-modal-root {
+  position: static !important;
+  height: 100%;
+}
+.detail-pane .ant-modal-wrap {
+  position: static;
+  height: 100% !important;
+  min-height: 0;
+  padding: 0;
+  overflow: visible;
+  transform: none !important;
+}
+.detail-pane .ant-modal-root > .ant-modal-mask {
+  display: none;
+}
+.detail-pane .ant-modal {
+  position: relative !important;
+  top: auto !important;
+  inset-inline-start: auto !important;
+  display: block;
+  height: 100% !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  padding: 0;
+  margin: 0;
+}
+.detail-pane .ant-modal-container {
+  height: 100% !important;
+  max-height: 100% !important;
+  display: flex !important;
+  flex-direction: column;
+  overflow: hidden !important;
+}
+.detail-pane .ant-modal-container > .ant-modal-body {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  padding-block: 0 !important;
+  overscroll-behavior: contain;
+}
+.detail-pane .ant-modal-container > .ant-modal-footer { flex-shrink: 0; }
+.detail-split .detail-list-pane { padding: 12px; }
+.detail-split {
+  grid-template-columns: minmax(268px, 360px) minmax(0, 1fr);
+  /* 视口高度扣除顶栏及主区上下 margin / padding，避免底部操作栏被挤出屏幕 */
+  height: calc(100dvh - var(--detail-header-height, 64px) - 92px);
+  gap: 12px;
+}
+.detail-split .detail-list-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 14px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+.detail-list-tools { flex-shrink: 0; margin-bottom: 10px; }
+.detail-device-list { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; padding-right: 2px; }
+.detail-device-list-meta { padding: 0 4px 8px; font-size: 12px; color: var(--text-muted); }
+.detail-device-row {
+  display: flex; align-items: center; gap: 9px; min-height: 63px;
+  padding: 9px 10px; margin-bottom: 5px; border-radius: 10px;
+  border: 1px solid transparent; cursor: pointer; transition: background .15s, border-color .15s;
+  outline-offset: -2px;
+}
+.detail-device-row:hover { background: rgba(59, 130, 246, 0.055); }
+.detail-device-row.is-active { background: var(--primary-soft); border-color: rgba(59, 130, 246, 0.3); }
+.detail-device-row.is-active .icon-badge { transform: none; box-shadow: none; }
+.detail-device-row .icon-badge:hover { transform: none; box-shadow: none; }
+.detail-device-name { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 13px; font-weight: 600; line-height: 19px; overflow-wrap: anywhere; }
+.detail-device-name > [role='img'] { color: var(--rose); font-size: 12px; flex-shrink: 0; }
+.detail-device-sub { font-size: 11.5px; color: var(--text-sub); overflow-wrap: anywhere; margin-top: 3px; line-height: 18px; }
+.detail-device-level { font-size: 11px; white-space: nowrap; color: var(--text-sub); background: rgba(100,116,139,0.08); border-radius: 5px; padding: 3px 5px; }
+.detail-device-page { display: flex; justify-content: center; margin-top: 8px; }
+.detail-split .detail-pane { position: relative; top: auto; height: 100%; max-height: 100%; overflow: hidden; }
+.detail-split .page-transition { animation: none; }
+.detail-split .device-detail-modal .ant-modal-body,.detail-single .device-detail-modal .ant-modal-body {
+  padding: 0 0 14px;
+  overflow-x: hidden !important;
+  max-height: none !important;
+}
+.detail-split .device-detail-modal .detail-modal-loader,.detail-single .device-detail-modal .detail-modal-loader {
+  min-height: 40vh;
+}
+.detail-split .device-detail-modal .ant-modal-footer,.detail-single .device-detail-modal .ant-modal-footer {
+  padding: 12px 24px 16px;
+  margin-top: 0;
+  border-top: 1px solid var(--line);
+}
+.detail-list-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 16px; }
+.detail-list-heading { display: none; }
+.detail-list-pane, .detail-pane { min-width: 0; }
+.detail-pane .ant-table-wrapper { min-width: 0; max-width: 100%; }
+.detail-pane {
+  position: sticky;
+  top: calc(var(--detail-header-height, 64px) + 6px);
+  max-height: calc(100dvh - var(--detail-header-height, 64px) - 24px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  background: rgba(255, 255, 255, 0.8);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  box-shadow: var(--shadow-md);
+}
+.detail-single {
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
+  min-width: 0;
+}
+.detail-pane > * { margin-top: 0; }
+.detail-pane .ant-modal-container { padding: 12px 16px 10px !important; border-radius: var(--radius-lg) !important; box-shadow: none !important; }
+.detail-pane .device-detail-title { min-height: 28px; }
+.detail-pane .device-detail-actions { padding-top: 10px; }
+.detail-single > .ant-btn { margin-bottom: 12px; }
+.detail-route .detail-single { max-width: none; }
+.detail-route-bar { margin-bottom: 12px; }
+.detail-route .ant-modal-root { position: fixed !important; inset: 0 !important; width: 100vw; height: 100dvh; overflow: hidden; }
+.detail-route .ant-modal-wrap { position: fixed !important; inset: 0 !important; width: 100vw; height: 100dvh; padding: 0; display: flex !important; align-items: center; justify-content: center; }
+.detail-route .ant-modal-wrap > .device-detail-modal { margin: 0 !important; flex-shrink: 0; max-width: calc(100vw - 24px) !important; }
+.detail-route .device-detail-modal .ant-modal-container {
+  display: flex !important;
+  flex-direction: column;
+  max-height: calc(100dvh - 24px) !important;
+  overflow: hidden !important;
+}
+.detail-route .device-detail-modal .ant-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  max-height: none !important;
+  padding-block: 0 !important;
+  overscroll-behavior: contain;
+}
+.detail-route .device-detail-modal .ant-modal-footer { flex-shrink: 0; }
+.detail-route .device-detail-modal .ant-modal-title { padding-right: 32px; }
+.detail-route .ant-modal-wrap { padding: 0; }
+.detail-route { min-width: 0; }
+/* 剩余宽度不足一屏时，用真实视口铺开详情，不留下侧栏和列表遮挡。 */
+html[data-detail-mode='single'] .detail-route {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  overflow-y: auto;
+  background: var(--bg);
+  background-image: radial-gradient(900px 440px at 100% -5%, rgba(99, 102, 241, 0.12), transparent 65%);
+  padding: 16px;
+}
+html[data-detail-mode='split'] .detail-route-bar { display: none; }
+.device-detail-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.device-detail-heading { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.device-detail-heading > span[role='img'] { color: var(--primary); font-size: 16px; flex-shrink: 0; }
+.device-detail-heading > span:last-child { font-weight: 650; }
+.detail-pane .device-detail-heading { display: none; }
+.device-detail-title { display: flex; }
+.detail-modal-only .ant-space { flex-shrink: 0; }
+.device-detail-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.device-account-mobile { display: none; }
+.device-account-card {
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px;
+  display: flex; flex-direction: column; gap: 8px; min-width: 0;
+}
+.device-account-user { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.device-account-secret {
+  display: flex; align-items: center; gap: 4px;
+  background: rgba(100,116,139,0.07); border-radius: 8px; padding: 2px 4px 2px 8px;
+}
+.device-account-secret > span {
+  flex: 1; min-width: 0; overflow-wrap: anywhere; font-family: MONO; font-size: 12.5px;
+}
+.device-account-note { color: var(--text-sub); font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.device-file-info { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+.device-file-name { font-weight: 500; font-size: 13px; overflow-wrap: anywhere; }
+.device-file-info + .ant-btn { flex-shrink: 0; }
+.detail-modal-spinner { pointer-events: none; z-index: 2150; }
+.detail-modal-loader { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 48px; color: var(--text-sub); font-size: 14px; }
+.ant-modal.device-detail-modal { max-width: calc(100vw - 24px); padding-bottom: 0; margin-inline: auto !important; }
+.ant-descriptions-item-content { overflow-wrap: anywhere; }
+body:has(.detail-modal-spinner) .ant-modal.device-detail-modal { visibility: hidden; }
+
+@media (max-width: 767px) {
+  .device-account-table { display: none; }
+  .device-account-mobile { display: grid; gap: 8px; }
+  .device-detail-modal .ant-modal-body { max-height: calc(100dvh - 170px) !important; padding: 0 0 12px; }
+  .detail-single .device-detail-modal .ant-modal-body { max-height: none !important; }
+  .detail-single .device-detail-modal .ant-modal-footer { padding: 12px 0 0; }
+  .device-detail-modal .ant-descriptions-item-label { width: 92px; min-width: 92px; white-space: nowrap; }
+  .device-detail-modal .ant-descriptions-row > th, .device-detail-modal .ant-descriptions-row > td { display: table-cell; }
+  .device-detail-modal .ant-modal-footer { padding: 12px 16px 14px; }
+}
+@media (max-width: 360px) {
+  html[data-detail-mode='single'] .detail-route { padding: 10px; }
+}
+
+/* 详情弹窗限制在视口内：标题栏与底部按钮固定，仅内容区滚动 */
+.ant-modal.device-detail-modal .ant-modal-container {
+  display: flex !important;
+  flex-direction: column;
+  max-height: calc(100dvh - 24px) !important;
+  overflow: hidden !important;
+}
+.ant-modal.device-detail-modal .ant-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  max-height: none !important;
+  padding-block: 0 !important;
+  overscroll-behavior: contain;
+}
+.ant-modal.device-detail-modal .ant-modal-footer { flex-shrink: 0; }
+
+/* 宽屏分栏左侧：操作按钮与设备名同屏 */
+.detail-list-inner { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.detail-device-row { cursor: pointer; }
+.detail-device-row-ops { display: flex; align-items: center; flex-shrink: 0; margin-right: -4px; }
+.detail-device-row-ops .ant-btn { width: 26px; height: 26px; min-width: 26px; padding: 0; }

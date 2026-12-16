@@ -1,0 +1,10 @@
+{
+  "app": {
+    "bundleName": "com.device.manager",
+    "vendor": "device-manager",
+    "versionCode": 400,
+    "versionName": "4.0.0",
+    "icon": "$media:app_icon",
+    "label": "$string:app_name"
+  }
+}

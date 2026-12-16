@@ -1,0 +1,7 @@
+node_modules/
+.ohos/
+build/
+*.hap
+*.hsp
+*.sign
+.cxx/

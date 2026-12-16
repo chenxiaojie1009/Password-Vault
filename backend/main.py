@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import List, Optional
 
-from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Query, Request
+from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Query, Request, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse, Response
 from sqlalchemy.orm import Session, selectinload
@@ -185,7 +185,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Password Manager", version="26.11.02", lifespan=lifespan)
+app = FastAPI(title="Password Manager", version="261216", lifespan=lifespan)
 # LAN clients must use TLS.  Without a certificate the executable binds to loopback
 # only (see __main__), so passwords can never fall back to clear-text LAN HTTP.
 app.add_middleware(CORSMiddleware, allow_origins=[], allow_credentials=False, allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Authorization", "Content-Type"])
@@ -225,7 +225,7 @@ UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 # ---- Online Upgrade (v2.0) ----
-APP_VERSION = "26.11.02"
+APP_VERSION = "261216"
 UPGRADE_DIR = os.path.join(BASE_DIR, "upgrade")
 os.makedirs(UPGRADE_DIR, exist_ok=True)
 UPGRADE_NEW_EXE = os.path.join(UPGRADE_DIR, "DeviceManager_new.exe")
@@ -1260,21 +1260,27 @@ def _is_sqlite_file(contents: bytes) -> bool:
     return len(contents) >= 16 and contents[:16] == b"SQLite format 3\x00"
 
 
-def _remove_sqlite_sidecars() -> None:
-    """Drop stale -wal/-shm files before connecting to a replaced database.
+def _restore_database_from(source_path: str) -> None:
+    """Replace the live database with ``source_path`` via SQLite's online backup API.
 
-    The app runs SQLite in WAL mode. If a backup is restored by overwriting the
-    main database file, leftover WAL frames from the old database must not be
-    applied to the new one.
+    The app runs in WAL mode. Overwriting device_manager.db while connections
+    are open leaves the old -wal/-shm next to the restored file; on the next
+    start SQLite replays that WAL and silently rolls the data back. Copying
+    through the backup API writes consistently into the current database/WAL,
+    so the restored content survives a restart.
     """
-    for suffix in ("-wal", "-shm"):
-        path = os.path.join(BASE_DIR, "device_manager.db" + suffix)
+    import sqlite3
+    dest_path = os.path.join(BASE_DIR, "device_manager.db")
+    src = sqlite3.connect(f"file:{source_path}?mode=ro", uri=True)
+    try:
+        dst = sqlite3.connect(dest_path, timeout=30)
         try:
-            os.remove(path)
-        except FileNotFoundError:
-            pass
-        except OSError:
-            pass
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+    engine.dispose()
 
 
 def _restore_uploads_from_backup(ts: str):
@@ -1311,12 +1317,151 @@ async def restore_upload(file: UploadFile = File(...), db: Session = Depends(get
     if not _is_sqlite_file(contents):
         raise HTTPException(status_code=400, detail="无效的备份文件：不是有效的 SQLite 数据库")
     perform_backup()  # auto-backup current state first
-    engine.dispose()
-    _remove_sqlite_sidecars()
-    with open(os.path.join(BASE_DIR, "device_manager.db"), "wb") as f:
-        f.write(contents)
+    tmp_path = os.path.join(BACKUP_DIR, f".restore_upload_{uuid.uuid4().hex}.db")
+    try:
+        with open(tmp_path, "wb") as f:
+            f.write(contents)
+        _restore_database_from(tmp_path)
+    finally:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
     Base.metadata.create_all(bind=engine)
     return {"ok": True, "message": "备份已还原，请重启服务以生效"}
+
+# ---- Full migration package: database + encryption key + uploads ----
+MIGRATION_FORMAT = "device-manager-migration"
+
+
+@app.get("/api/backups/migration/export")
+def export_migration_package(background_tasks: BackgroundTasks, _: User = Depends(require_admin)):
+    """Download a complete migration package that also carries the encryption key."""
+    import sqlite3, zipfile
+    db_path = os.path.join(BASE_DIR, "device_manager.db")
+    if not os.path.exists(db_path):
+        raise HTTPException(status_code=404, detail="数据库不存在")
+    # Same precedence as auth._load_or_create_secret_key (env var first, then secret.key).
+    key = os.environ.get("DM_SECRET_KEY", "").strip()
+    if not key:
+        try:
+            with open(os.path.join(BASE_DIR, "secret.key"), "r", encoding="utf-8") as f:
+                key = f.read().strip()
+        except OSError:
+            key = ""
+    if not key:
+        raise HTTPException(status_code=500, detail="找不到加密密钥 secret.key，无法导出迁移包")
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    tmp_dir = os.path.join(BACKUP_DIR, f".migration_{uuid.uuid4().hex}")
+    os.makedirs(tmp_dir, exist_ok=True)
+    snap_path = os.path.join(tmp_dir, "device_manager.db")
+    out_name = f"DeviceManager-migration-{datetime.now().strftime('%Y%m%d_%H%M%S')}.zip"
+    out_path = os.path.join(tmp_dir, out_name)
+    try:
+        src = sqlite3.connect(db_path, timeout=30)
+        dst = sqlite3.connect(snap_path)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+        with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.write(snap_path, "device_manager.db")
+            zf.writestr("secret.key", key + "\n")
+            manifest = {"type": MIGRATION_FORMAT, "version": APP_VERSION,
+                        "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+            zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
+            if os.path.isdir(UPLOAD_DIR):
+                for root, _, files_ in os.walk(UPLOAD_DIR):
+                    for name in files_:
+                        full = os.path.join(root, name)
+                        arc = "uploads/" + os.path.relpath(full, UPLOAD_DIR).replace("\\", "/")
+                        zf.write(full, arc)
+    except Exception:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    background_tasks.add_task(shutil.rmtree, tmp_dir, True)
+    return FileResponse(out_path, filename=out_name, media_type="application/zip")
+
+
+@app.post("/api/backups/migration/import")
+async def import_migration_package(file: UploadFile = File(...), _: User = Depends(require_admin)):
+    """Restore a full migration package: database, encryption key and uploads."""
+    import sqlite3, zipfile
+    raw = await file.read()
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile:
+        raise HTTPException(status_code=400, detail="无效的迁移包：不是有效的 zip 文件")
+    tmp_dir = os.path.join(BACKUP_DIR, f".import_{uuid.uuid4().hex}")
+    os.makedirs(tmp_dir, exist_ok=True)
+    try:
+        names = set(zf.namelist())
+        if "manifest.json" not in names:
+            raise HTTPException(status_code=400, detail="无效的迁移包：缺少 manifest.json")
+        try:
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        except Exception:
+            raise HTTPException(status_code=400, detail="无效的迁移包：manifest.json 无法解析")
+        if not isinstance(manifest, dict) or manifest.get("type") != MIGRATION_FORMAT:
+            raise HTTPException(status_code=400, detail="无效的迁移包：格式不匹配，请使用本程序「下载迁移包」导出")
+        if "device_manager.db" not in names or "secret.key" not in names:
+            raise HTTPException(status_code=400, detail="无效的迁移包：缺少数据库或 secret.key")
+        db_bytes = zf.read("device_manager.db")
+        if not _is_sqlite_file(db_bytes):
+            raise HTTPException(status_code=400, detail="无效的迁移包：数据库文件损坏")
+        key_text = zf.read("secret.key").decode("utf-8", errors="ignore").strip()
+        if not key_text:
+            raise HTTPException(status_code=400, detail="无效的迁移包：secret.key 为空")
+        tmp_db = os.path.join(tmp_dir, "device_manager.db")
+        with open(tmp_db, "wb") as f:
+            f.write(db_bytes)
+        try:
+            chk = sqlite3.connect(f"file:{tmp_db}?mode=ro", uri=True)
+            try:
+                ok = chk.execute("PRAGMA quick_check").fetchone()[0]
+                has_users = chk.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='users'").fetchone() is not None
+            finally:
+                chk.close()
+        except sqlite3.DatabaseError:
+            ok, has_users = "", False
+        if ok != "ok" or not has_users:
+            raise HTTPException(status_code=400, detail="无效的迁移包：数据库校验失败")
+        perform_backup()  # safety backup of the current machine first
+        _restore_database_from(tmp_db)
+        # Replace the encryption key so the old machine's device passwords can be decrypted.
+        key_path = os.path.join(BASE_DIR, "secret.key")
+        with open(key_path, "w", encoding="utf-8") as f:
+            f.write(key_text + "\n")
+        try:
+            os.chmod(key_path, 0o600)
+        except OSError:
+            pass
+        # Replace attachments with those from the package.
+        if os.path.isdir(UPLOAD_DIR):
+            shutil.rmtree(UPLOAD_DIR)
+        os.makedirs(UPLOAD_DIR, exist_ok=True)
+        prefix = "uploads/"
+        for info in zf.infolist():
+            if info.is_dir() or not info.filename.startswith(prefix):
+                continue
+            rel = info.filename[len(prefix):].replace("\\", "/")
+            dest = os.path.normpath(os.path.join(UPLOAD_DIR, rel))
+            if not dest.startswith(os.path.normpath(UPLOAD_DIR) + os.sep):
+                continue  # zip-slip protection
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with zf.open(info) as src_f, open(dest, "wb") as out_f:
+                shutil.copyfileobj(src_f, out_f)
+        Base.metadata.create_all(bind=engine)
+    finally:
+        zf.close()
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    message = "迁移包已导入，请重启服务以生效（登录密码、设备密码均使用原机器的）"
+    if os.environ.get("DM_SECRET_KEY", "").strip():
+        message += "。注意：当前机器设置了 DM_SECRET_KEY 环境变量，它会优先于迁移包内的 secret.key，请移除该变量后再重启"
+    return {"ok": True, "message": message}
+
 
 @app.post("/api/backups/{filename}/restore")
 def restore_backup(filename: str, db: Session = Depends(get_db), _: User = Depends(require_admin)):
@@ -1324,9 +1469,8 @@ def restore_backup(filename: str, db: Session = Depends(get_db), _: User = Depen
     bp = os.path.join(BACKUP_DIR, filename)
     if not filename.endswith(".db") or not os.path.exists(bp):
         raise HTTPException(status_code=404, detail="备份不存在")
-    perform_backup(); engine.dispose()
-    _remove_sqlite_sidecars()
-    shutil.copy2(bp, os.path.join(BASE_DIR, "device_manager.db"))
+    perform_backup()
+    _restore_database_from(bp)
     Base.metadata.create_all(bind=engine)
     # Restore uploads from matching backup
     ts = filename.replace("backup_", "").replace(".db", "")

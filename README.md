@@ -6,8 +6,9 @@
 
 最新版 Windows 程序与 Android APK 见 **[Releases](https://github.com/chenxiaojie1009/Password-Vault/releases/latest)**：
 
-- `DeviceManager.exe` — Windows 独立可执行文件（当前版本 **26.11.02**，免安装 Python）
-- `DeviceManager-v4.0.apk` — Android 客户端（v4.0 换了发布签名，需先卸载旧版再安装）
+- `DeviceManager.exe` — Windows 独立可执行文件（当前版本 **261216**，免安装 Python）
+- `DeviceManager-v261216.apk` — Android 客户端（重新构建过，签名与旧版不同，需先卸载旧版再安装）
+- `DeviceManager-upgrade-v261216.zip` — 在线升级包（内含 `DeviceManager.exe` + `version.json`，供「系统升级」页面上传）
 - `version.json` — 版本信息，自建在线升级包时与 `DeviceManager.exe` 一起打 zip
 
 ## ✨ 功能
@@ -38,6 +39,7 @@
 - 📦 **手动备份** — Web 页面一键备份，下载到本地
 - 🔄 **上传还原** — 上传 .db 备份文件，还原前自动备份当前数据
 - 📁 **历史管理** — 查看/还原/下载所有历史备份
+- 🧳 **整包迁移** — 备份与还原页可下载/导入整包迁移包（数据库 + 加密密钥 `secret.key` + 全部附件）；换机后设备密码可正常解密
 
 ### 其他
 - 📊 **数据概览** — 首页仪表盘：设备/账号/用户/今日操作统计 + 类型分布 + 最近活动（管理员可见）
@@ -47,7 +49,15 @@
 - 📱 **移动端适配** — PWA 支持，手机添加到主屏幕，小屏自动切换卡片布局；另有 **Android APK**（`android/` 目录）可打包安装
 - 🕐 **北京时间** — 所有时间戳使用 UTC+8
 
-### v26.11.02 体验与安全优化（当前构建）
+### v261216 更新
+- 🖥️ **宽屏左右分栏** — 左侧设备列表收紧为紧凑列表，右侧详情占主要宽度，两栏各自滚动
+- 🎯 **操作随手可点** — 宽屏左侧每个设备行都有查看 / 编辑 / 删除按钮；中等宽度表格把「操作」列固定在右侧；手机/平板用卡片，设备名与操作同屏可见
+- 📱 **手机 / 平板详情** — 详情弹窗居中且不超出屏幕，内容自行滚动，长备注与附件名自动换行
+- 📋 **账号列表** — 调整列宽避免横向裁切，窄屏改为账号卡片
+- 🧳 **整包迁移** — 导出/导入迁移包（数据库 + `secret.key` + 附件），换机还原后设备密码不再出现「解密失败」
+- 🛠️ **还原可靠性** — 还原改走 SQLite 在线备份接口，修复 WAL 模式下重启后旧数据回滚、刚还原的数据丢失的问题
+
+### v26.11.02 体验与安全优化
 - 🔎 **全局搜索升级** — `Ctrl+K` 同时搜索页面与设备，选中设备直接打开详情
 - 🧭 **设备列表** — 关键词防抖、设备分级 / 涉网筛选、筛选条件同步地址栏、筛选结果计数与一键重置
 - 🔐 **密码查看体验** — 设备密码与历史密码按需解密后 30 秒自动隐藏，复制有提示；详情弹窗显示密码强度
@@ -110,12 +120,12 @@ $env:DM_TLS_PORT = "8000"   # 可选：HTTPS 监听端口，默认与 DM_PORT �
 把这些文件与数据库分开保管：`secret.key` 丢了设备密码解不开，`tls.key` 丢了手机会重新提示信任。旧版本遗留的密码历史会在服务首次启动时自动加密迁移。
 
 ### 手机 APK（推荐）
-1. 安装 `deploy/DeviceManager-v4.0.apk`（或运行 `android\build_apk.bat` 自行打包，版本号见 `android/version.properties`）
+1. 安装 `deploy/DeviceManager-v261216.apk`（或运行 `android\build_apk.bat` 自行打包，版本号见 `android/version.properties`）
 2. 每次打开先确认服务器地址（可修改），如 `https://192.168.1.132:8000`
 3. 菜单可随时修改服务器地址 / 刷新 / 退出（退出需二次确认）
 4. 手机需与服务器处于同一局域网
 5. 自签名证书首次连接时按指纹确认一次；APK 记住该主机的证书指纹（TOFU），证书更换时会再次提示
-6. v4.0 起 APK 使用发布密钥库 `android/device-manager.keystore`（别名 `devicemanager`）签名；**该密钥库与密码必须妥善备份**，后续版本只有用同一密钥库签名才能覆盖安装
+6. v261216 的 APK 使用 Android 调试证书重新签名（原发布密钥库未随仓库提供）；**安装前需先卸载旧版**，卸载会清掉 APK 里保存的服务器地址
 
 ## 🛠 技术栈
 
@@ -239,6 +249,8 @@ pyinstaller DeviceManager.spec
 | GET | `/api/backups/download/{name}` | 下载备份 |
 | POST | `/api/backups/restore` | 上传还原 |
 | POST | `/api/backups/{name}/restore` | 历史还原 |
+| GET | `/api/backups/migration/export` | 下载整包迁移包（库 + 密钥 + 附件） |
+| POST | `/api/backups/migration/import` | 导入整包迁移包并重启生效 |
 
 ### 用户/配置
 | 方法 | 路径 | 说明 |

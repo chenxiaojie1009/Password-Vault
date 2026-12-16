@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Modal, Descriptions, Table, Tag, Typography, Button, Space, message, Avatar, Skeleton } from 'antd';
+import { Modal, Descriptions, Table, Tag, Typography, Button, Space, message, Avatar, Skeleton, Spin, Grid } from 'antd';
 import {
   EyeOutlined, EditOutlined, EyeInvisibleOutlined, DownloadOutlined, CopyOutlined,
   FileOutlined, GlobalOutlined, HddOutlined, PaperClipOutlined, UserOutlined,
@@ -12,12 +12,14 @@ import { useSecretReveal } from '../hooks/useSecretReveal';
 
 const { Text } = Typography;
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+const { useBreakpoint } = Grid;
 
 interface Props {
   open: boolean;
   detailId: number | null;
   editId: number | null;
   onClose: () => void;
+  onLoaded?: () => void;
 }
 
 interface DeviceAddress {
@@ -45,8 +47,8 @@ interface DeviceDetail {
   id: number;
   name: string;
   device_type?: string;
-  location?: string;
-  notes?: string;
+  location?: string | null;
+  notes?: string | null;
   created_at?: string;
   updated_at?: string;
   is_network_involved?: boolean;
@@ -75,31 +77,46 @@ const SectionTitle = ({ icon, children }: { icon: React.ReactNode; children: Rea
   </div>
 );
 
-export default function DeviceModal({ open, detailId, editId, onClose }: Props) {
+export default function DeviceModal({ open, detailId, editId, onClose, onLoaded }: Props) {
   const navigate = useNavigate();
+  const screen = useBreakpoint();
   const [device, setDevice] = useState<DeviceDetail | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(open);
   const [files, setFiles] = useState<DeviceFile[]>([]);
+  const [loadedId, setLoadedId] = useState<number | null>(null);
+  const narrowDetail = screen.md === false;
   const actualId = detailId || editId;
   const isView = Boolean(detailId);
   const user = useMemo(() => getStoredUser(), []);
   const canReveal = canRevealSecrets(user.role);
   const { reset: resetSecrets, ...secrets } = useSecretReveal();
   const onCloseRef = useRef(onClose);
+  // xxl 下在列表中打开详情时，不随 xl 路由弹窗切入全屏遮罩层。
 
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
 
+  const handleClose = useCallback(() => {
+    resetSecrets();
+    onCloseRef.current();
+  }, [resetSecrets]);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setLoading(false);
+      return;
+    }
     if (!actualId) {
       navigate('/devices/new');
       onCloseRef.current();
       return;
     }
     let cancelled = false;
+    let loaded = false;
+    const requestId = actualId;
     setLoading(true);
+    setLoadedId(null);
     setDevice(null);
     setFiles([]);
     resetSecrets();
@@ -107,26 +124,50 @@ export default function DeviceModal({ open, detailId, editId, onClose }: Props) 
     api
       .get('/devices/' + actualId)
       .then((res) => {
-        if (!cancelled) setDevice(res.data);
+        if (!cancelled && open) {
+          loaded = true;
+          setLoadedId(requestId);
+          setDevice({
+            ...res.data,
+            notes: res.data.notes ?? '',
+            location: res.data.location ?? '',
+            ips: res.data.ips ?? [],
+            macs: res.data.macs ?? [],
+            accounts: res.data.accounts ?? [],
+          });
+        }
       })
       .catch((err) => {
         if (!cancelled) message.error(getErrorMessage(err, '加载设备详情失败'));
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled && loaded) {
+          setLoading(false);
+          onLoaded?.();
+        }
       });
 
     api
       .get('/devices/' + actualId + '/files')
       .then((res) => {
-        if (!cancelled) setFiles(res.data || []);
+        if (!cancelled && open) setFiles(res.data || []);
       })
       .catch(() => {});
 
     return () => {
       cancelled = true;
     };
-  }, [open, actualId, navigate, resetSecrets]);
+  }, [open, actualId, navigate, resetSecrets, onLoaded]);
+
+  // 独立详情路由打开时也应能用 Esc 返回（包括残留的 ?focus=）。
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !document.querySelector('.ant-modal-wrap:has(.ant-modal-content)')) handleClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, handleClose]);
 
   const loadPassword = useCallback(async (id: number): Promise<string> => {
     try {
@@ -143,7 +184,7 @@ export default function DeviceModal({ open, detailId, editId, onClose }: Props) 
       message.error('当前账号没有查看设备密码的权限');
       return;
     }
-    await secrets.toggle(id, () => loadPassword(id));
+    secrets.toggle(id, () => loadPassword(id));
   };
 
   const copySecret = async (id: number) => {
@@ -157,36 +198,31 @@ export default function DeviceModal({ open, detailId, editId, onClose }: Props) 
     else message.error('复制失败');
   };
 
-  const handleClose = () => {
-    resetSecrets();
-    onClose();
-  };
-
   const acctColumns = [
     {
       title: '账号',
       dataIndex: 'username',
       key: 'username',
-      width: 130,
+      width: 128,
       render: (v: string) => (
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, maxWidth: '100%' }}>
           <Avatar size={24} style={{ background: 'linear-gradient(135deg,#3b82f6,#8b5cf6)', fontSize: 12 }}>
             {(v || '?').slice(0, 1).toUpperCase()}
           </Avatar>
-          <span style={{ fontWeight: 500 }}>{v}</span>
+          <span style={{ fontWeight: 500, minWidth: 0, overflowWrap: 'anywhere' }}>{v}</span>
         </span>
       ),
     },
     {
       title: '密码',
       key: 'password',
-      width: 280,
+      width: 192,
       render: (_: unknown, record: Account) => {
         const shown = secrets.visible[record.id];
         const password = secrets.values[record.id] || '';
         const strength = shown && password ? evaluatePasswordStrength(password) : null;
         return (
-          <Space size={2}>
+          <Space size={0} wrap>
             <span
               style={{
                 fontFamily: MONO,
@@ -195,8 +231,8 @@ export default function DeviceModal({ open, detailId, editId, onClose }: Props) 
                 borderRadius: 8,
                 background: 'rgba(100,116,139,0.09)',
                 letterSpacing: shown ? 0 : 1.5,
-                minWidth: 120,
-                display: 'inline-flex',
+                minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere',
+                display: 'inline-flex', flexWrap: 'wrap',
                 alignItems: 'center',
                 gap: 6,
               }}
@@ -234,7 +270,7 @@ export default function DeviceModal({ open, detailId, editId, onClose }: Props) 
       title: '更新时间',
       dataIndex: 'updated_at',
       key: 'updated_at',
-      width: 160,
+      width: 128,
       render: (v: string) => <span style={{ fontSize: 12.5, color: 'var(--text-sub)' }}>{formatDateTime(v, true)}</span>,
     },
   ];
@@ -256,7 +292,7 @@ export default function DeviceModal({ open, detailId, editId, onClose }: Props) 
               background: 'rgba(100,116,139,0.07)',
               border: '1px solid var(--line)',
               fontFamily: MONO,
-              fontSize: 12.5,
+              fontSize: 12.5, flexWrap: 'wrap', maxWidth: '100%', overflowWrap: 'anywhere',
             }}
           >
             {it.address}
@@ -279,20 +315,30 @@ export default function DeviceModal({ open, detailId, editId, onClose }: Props) 
 
   return (
     <Modal
+      className="device-detail-modal"
       open={open}
       onCancel={handleClose}
-      width={820}
+      // 宽屏（≥1600px）时详情直接嵌在右侧面板；其余宽度走页面级弹窗。
+      getContainer={screen.xxl && detailId ? () => document.querySelector('.detail-pane') || document.body : undefined}
+      width={screen.xxl && detailId ? '100%' : 'min(780px, 100%)'}
+      centered
+      styles={{
+        ...(screen.xxl && detailId ? {} : {
+          body: { maxHeight: 'calc(100dvh - 150px)', overflowY: 'auto', overflowX: 'hidden' },
+        }),
+      }}
       title={
-        <Space size={10}>
-          {isView ? <EyeOutlined style={{ color: 'var(--primary)' }} /> : <EditOutlined style={{ color: 'var(--primary)' }} />}
-          <span>{device?.name || '设备详情'}</span>
-          {device?.device_type && <Tag color={TYPE_COLORS[device.device_type] || 'default'}>{device.device_type}</Tag>}
-          {device?.device_level && <Tag color={LEVEL_COLORS[device.device_level] || 'default'}>{device.device_level}</Tag>}
-          {device?.is_network_involved && <Tag color="red">涉网</Tag>}
-        </Space>
+        <div className="device-detail-title detail-modal-only">
+          {device ? <div className="device-detail-heading">{device.name}</div> : <span style={{ fontWeight: 650 }}>设备详情</span>}
+          <Space size={[6, 6]} wrap>
+            {device?.device_type && <Tag color={TYPE_COLORS[device.device_type] || 'default'}>{device.device_type}</Tag>}
+            {device?.device_level && <Tag color={LEVEL_COLORS[device.device_level] || 'default'}>{device.device_level}</Tag>}
+            {device?.is_network_involved && <Tag color="red">涉网</Tag>}
+          </Space>
+        </div>
       }
       footer={
-        <Space>
+        <div className="device-detail-actions">
           <Button onClick={handleClose}>关闭</Button>
           {isView && canEditDevice(user.role, device?.device_level || '一级设备') && (
             <Button
@@ -307,14 +353,21 @@ export default function DeviceModal({ open, detailId, editId, onClose }: Props) 
               编辑设备
             </Button>
           )}
-        </Space>
+        </div>
       }
     >
-      {loading || !device ? (
-        <Skeleton active paragraph={{ rows: 8 }} title={{ width: '40%' }} />
+      {open && !detailId && actualId && <Spin fullscreen className="detail-modal-spinner" />}
+      {loading && device && loadedId === actualId ? (
+        <div className="detail-modal-loader"><Spin /> 正在加载设备详情…</div>
+      ) : !device ? (
+        !loading || loadedId !== actualId ? (
+          <div className="detail-modal-loader">设备详情未加载成功，请重试。</div>
+        ) : (
+          <Skeleton active paragraph={{ rows: 8 }} title={{ width: '40%' }} />
+        )
       ) : (
         <>
-          <Descriptions column={2} size="small" bordered>
+          <Descriptions column={narrowDetail ? 1 : 2} size="small" bordered>
             <Descriptions.Item label="设备名称">{device.name}</Descriptions.Item>
             <Descriptions.Item label="位置">{device.location || '-'}</Descriptions.Item>
             <Descriptions.Item label="创建时间">{formatDateTime(device.created_at, true)}</Descriptions.Item>
@@ -346,7 +399,34 @@ export default function DeviceModal({ open, detailId, editId, onClose }: Props) 
               当前角色无权查看密码明文，可查看账号与备注信息。
             </div>
           )}
-          <Table rowKey="id" columns={acctColumns} dataSource={device.accounts || []} pagination={false} size="small" scroll={{ x: 620 }} />
+          {(device.accounts || []).length === 0 ? <Text type="secondary">暂无账号</Text> : <>
+            <div className="device-account-mobile">
+              {(device.accounts || []).map((a) => {
+                const strength = secrets.visible[a.id] && secrets.values[a.id] ? evaluatePasswordStrength(secrets.values[a.id]) : null;
+                return (
+                <div key={a.id} className="device-account-card">
+                  <div className="device-account-user">
+                    <Avatar size={24} style={{ background: 'linear-gradient(135deg,#3b82f6,#8b5cf6)', fontSize: 12 }}>
+                      {(a.username || '?').slice(0, 1).toUpperCase()}
+                    </Avatar>
+                    <span>{a.username}</span>
+                    {strength && <Tag color={strength.color} style={{ fontSize: 10 }}>{strength.label}</Tag>}
+                  </div>
+                  <div className="device-account-secret">
+                    <span>{secrets.visible[a.id] ? secrets.values[a.id] || '' : '••••••••'}</span>
+                    <Button type="text" size="small" icon={secrets.visible[a.id] ? <EyeInvisibleOutlined /> : <EyeOutlined />} disabled={!canReveal} aria-label={secrets.visible[a.id] ? '隐藏密码' : '显示密码'} onClick={() => void togglePwd(a.id)} />
+                    <Button type="text" size="small" icon={<CopyOutlined />} disabled={!canReveal} aria-label="复制密码" onClick={() => void copySecret(a.id)} />
+                  </div>
+                  {a.notes && <div className="device-account-note">{a.notes}</div>}
+                  {a.updated_at && <div className="device-account-note">更新于 {formatDateTime(a.updated_at, true)}</div>}
+                </div>
+                );
+              })}
+            </div>
+            <div className="device-account-table">
+              <Table rowKey="id" columns={acctColumns} dataSource={device.accounts || []} pagination={false} size="small" scroll={{ x: 'max-content' }} />
+            </div>
+          </>}
 
           <SectionTitle icon={<PaperClipOutlined />}>附件</SectionTitle>
           {files.length === 0 ? (
@@ -367,7 +447,7 @@ export default function DeviceModal({ open, detailId, editId, onClose }: Props) 
                     border: '1px solid var(--line)',
                   }}
                 >
-                  <Space>
+                  <div className="device-file-info">
                     <span
                       className="icon-badge"
                       style={{
@@ -381,13 +461,13 @@ export default function DeviceModal({ open, detailId, editId, onClose }: Props) 
                     >
                       <FileOutlined />
                     </span>
-                    <div>
-                      <div style={{ fontWeight: 500, fontSize: 13 }}>{f.original_filename}</div>
-                      <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div className="device-file-name">{f.original_filename}</div>
+                      <div style={{ color: 'var(--text-muted)', fontSize: 12, overflowWrap: 'anywhere' }}>
                         {f.file_type?.toUpperCase()} · {formatSize(f.file_size)} · {f.upload_by_name}
                       </div>
                     </div>
-                  </Space>
+                  </div>
                   <Button
                     size="small"
                     type="text"
