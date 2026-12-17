@@ -4,6 +4,10 @@ __pycache__/
 *.pyo
 *.egg-info/
 .pytest_cache/
+.test-deps/
+.smoke/
+upgrade/
+upgrade_applying.flag
 venv/
 
 # Node / frontend
@@ -13,6 +17,9 @@ frontend-dist/
 
 # 数据与运行产物（不入库）
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
 *.log
 uploads/
 backups/
@@ -52,3 +59,4 @@ harmony/entry/build/
 
 # 升级包体积较大，仓库不附带，需要时按版本自行打包（见 README）
 deploy/DeviceManager-upgrade-*.zip
+deploy/DeviceManager-Windows-*.zip

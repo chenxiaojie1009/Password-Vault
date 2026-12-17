@@ -1,4 +1,6 @@
-import { useState, useEffect, useMemo } from 'react';
+import { usePageLoad } from '../hooks/usePageLoad';
+import { getErrorMessage } from '../utils';
+import { useState, useEffect, useCallback } from 'react';
 import {
   Table, Card, Button, Modal, Form, Input, Select, Space, Tag, Popconfirm, message, Grid, Avatar, Tooltip,
 } from 'antd';
@@ -38,25 +40,25 @@ export default function UserManagement() {
   const screens = useBreakpoint();
   const isMobile = !screens.md;
 
-  const fetchUsers = async () => {
+  const loadUsers = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     try {
-      const res = await api.get('/users');
+      const res = await api.get('/users', { signal });
       setData(res.data || []);
     } catch {
       /* 保留已有数据 */
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  };
+  }, []);
+  const fetchUsers = usePageLoad(loadUsers);
 
   useEffect(() => {
-    fetchUsers();
     api
       .get('/config/user_roles')
       .then((r) => {
         const map: Record<string, string> = { admin: '管理员', editor: '编辑者', viewer: '查看者', operator: '运维者' };
-        (r.data || []).forEach((i: any) => {
+        (r.data || []).forEach((i: { value: string }) => {
           if (!map[i.value]) map[i.value] = i.value;
         });
         setRoleOptions(map);
@@ -72,15 +74,15 @@ export default function UserManagement() {
       setCreateOpen(false);
       form.resetFields();
       fetchUsers();
-    } catch (err: any) {
-      if (err.response) message.error(err.response.data?.detail || '创建失败');
+    } catch (err) {
+      if (err instanceof Error) message.error(getErrorMessage(err, '创建失败'));
     }
   };
 
   const handleEdit = async () => {
     try {
       const values = await editForm.validateFields();
-      const payload: Record<string, any> = {};
+      const payload: Record<string, unknown> = {};
       if (values.display_name !== undefined && values.display_name !== editUser!.display_name)
         payload.display_name = values.display_name;
       if (values.role !== editUser!.role) payload.role = values.role;
@@ -92,8 +94,8 @@ export default function UserManagement() {
       editForm.resetFields();
       setEditUser(null);
       fetchUsers();
-    } catch (err: any) {
-      if (err.response) message.error(err.response.data?.detail || '更新失败');
+    } catch (err) {
+      if (err instanceof Error) message.error(getErrorMessage(err, '更新失败'));
     }
   };
 
@@ -105,8 +107,8 @@ export default function UserManagement() {
       setResetOpen(false);
       resetForm.resetFields();
       setResetUser(null);
-    } catch (err: any) {
-      if (err.response) message.error(err.response.data?.detail || '重置失败');
+    } catch (err) {
+      if (err instanceof Error) message.error(getErrorMessage(err, '重置失败'));
     }
   };
 
@@ -149,8 +151,8 @@ export default function UserManagement() {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.xlsx,.xls';
-    input.onchange = async (e: any) => {
-      const file = e.target.files?.[0];
+    input.onchange = async () => {
+      const file = input.files?.[0];
       if (!file) return;
       const fd = new FormData();
       fd.append('file', file);
@@ -177,8 +179,7 @@ export default function UserManagement() {
     setEditOpen(true);
   };
 
-  const columns = useMemo(
-    () => [
+  const columns = [
       {
         title: '用户',
         dataIndex: 'username',
@@ -189,7 +190,7 @@ export default function UserManagement() {
               size={32}
               style={{
                 background: record.is_active
-                  ? 'linear-gradient(135deg,#3b82f6,#8b5cf6)'
+                  ? 'var(--gradient)'
                   : 'linear-gradient(135deg,#cbd5e1,#94a3b8)',
                 fontSize: 13,
                 fontWeight: 600,
@@ -232,7 +233,7 @@ export default function UserManagement() {
         title: '操作',
         width: 280,
         align: 'right' as const,
-        render: (_: any, record: UserRecord) => (
+        render: (_: unknown, record: UserRecord) => (
           <Space size={2}>
             <Tooltip title="编辑资料 / 角色">
               <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(record)} />
@@ -265,9 +266,7 @@ export default function UserManagement() {
           </Space>
         ),
       },
-    ],
-    [roleOptions],
-  );
+    ];
 
   const userCard = (u: UserRecord, index: number) => (
     <Card
@@ -280,7 +279,7 @@ export default function UserManagement() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
           <Avatar
             size={38}
-            style={{ background: 'linear-gradient(135deg,#3b82f6,#8b5cf6)', fontSize: 15, fontWeight: 600 }}
+            style={{ background: 'var(--gradient)', fontSize: 15, fontWeight: 600 }}
           >
             {(u.display_name || u.username || '?').slice(0, 1).toUpperCase()}
           </Avatar>

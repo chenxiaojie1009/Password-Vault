@@ -32,6 +32,11 @@ Write-HaLog "互备代理启动：角色=$($Cfg.Role) 本机=$($Cfg.NodeIp) 对�
 while ($true) {
     $loopStart = Get-Date
     try {
+        $flag = Get-Item -LiteralPath (Join-Path $Cfg.AppDir 'upgrade_applying.flag') -ErrorAction SilentlyContinue
+        if ($flag -and ((Get-Date) - $flag.LastWriteTime).TotalMinutes -lt 10) {
+            Start-Sleep -Seconds $Cfg.HeartbeatSeconds
+            continue
+        }
         $held = Test-VipHeld $Cfg
         $peerAlive = Test-Icmp $Cfg.PeerIp 1000
 

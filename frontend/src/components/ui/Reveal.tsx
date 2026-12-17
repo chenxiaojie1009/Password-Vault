@@ -14,16 +14,13 @@ interface Props {
 /** 元素滚动进入视口时淡入上移 */
 export default function Reveal({ children, delay = 0, className = '', style, immediate = false }: Props) {
   const ref = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(immediate);
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined');
 
   useEffect(() => {
     if (immediate) return;
     const el = ref.current;
     if (!el) return;
-    if (typeof IntersectionObserver === 'undefined') {
-      setVisible(true);
-      return;
-    }
+    if (typeof IntersectionObserver === 'undefined') return;
     const io = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) {
@@ -40,7 +37,7 @@ export default function Reveal({ children, delay = 0, className = '', style, imm
   return (
     <div
       ref={ref}
-      className={`reveal ${visible ? 'is-visible' : ''} ${className}`}
+      className={`reveal ${immediate || visible ? 'is-visible' : ''} ${className}`}
       style={{ transitionDelay: `${delay}ms`, ...style }}
     >
       {children}

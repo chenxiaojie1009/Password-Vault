@@ -23,17 +23,18 @@ export default function DonutChart({
   centerLabel,
   centerValue,
 }: Props) {
-  const [progress, setProgress] = useState(0);
+  const [progress, setProgress] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 0);
   const total = data.reduce((sum, d) => sum + d.value, 0);
   const r = (size - thickness) / 2;
   const c = 2 * Math.PI * r;
   const gap = data.length > 1 ? 2.5 : 0;
 
   useEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     let raf = 0;
     const start = performance.now();
     const tick = (now: number) => {
-      const p = Math.min(1, (now - start) / 850);
+      const p = Math.min(1, (now - start) / 550);
       setProgress(1 - Math.pow(1 - p, 3));
       if (p < 1) raf = requestAnimationFrame(tick);
     };
@@ -68,7 +69,7 @@ export default function DonutChart({
             fill="none"
             stroke={s.color}
             strokeWidth={thickness}
-            strokeLinecap="round"
+            strokeLinecap="butt"
             strokeDasharray={`${Math.max(0, s.len * progress - gap)} ${c}`}
             strokeDashoffset={-s.offset}
             style={{ transition: 'stroke-dasharray .12s linear' }}

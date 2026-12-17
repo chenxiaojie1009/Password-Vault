@@ -11,7 +11,7 @@ import {
   UserOutlined, PaperClipOutlined, FileTextOutlined, SaveOutlined, CloseOutlined,
 } from '@ant-design/icons';
 import api from '../api/client';
-import { generatePassword, formatSize } from '../utils';
+import { generatePassword, formatSize, getErrorMessage } from '../utils';
 import { PageHeader, SectionCard } from '../components/ui';
 
 const { Text } = Typography;
@@ -44,7 +44,7 @@ const RowBox = ({ children, index }: { children: React.ReactNode; index: number 
       animation: `fadeInUp .35s ${Math.min(index, 6) * 0.04}s cubic-bezier(0.22,1,0.36,1) both`,
     }}
     onMouseEnter={(e) => {
-      e.currentTarget.style.borderColor = 'rgba(59,130,246,0.4)';
+      e.currentTarget.style.borderColor = 'rgba(0,132,119,0.4)';
       e.currentTarget.style.boxShadow = '0 6px 18px rgba(15,23,42,0.06)';
     }}
     onMouseLeave={(e) => {
@@ -56,16 +56,31 @@ const RowBox = ({ children, index }: { children: React.ReactNode; index: number 
   </div>
 );
 
+interface Address { address: string; label?: string; id?: number }
+interface Account { username: string; password?: string; notes?: string; id?: number; _id?: number }
+interface DeviceValues {
+  name: string;
+  device_type: string;
+  location?: string;
+  notes?: string;
+  is_network_involved?: boolean;
+  device_level?: string;
+  ips?: Address[];
+  macs?: Address[];
+  accounts?: Account[];
+}
+interface Attachment { id: number; original_filename: string; file_type: string; file_size: number }
+
 export default function DeviceForm() {
   const { id } = useParams();
   const navigate = useNavigate();
   const [form] = Form.useForm();
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(!!id);
   const [saving, setSaving] = useState(false);
   const [deviceTypes, setDeviceTypes] = useState<string[]>(DEFAULT_TYPES);
   const isEdit = !!id;
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
-  const [existingFiles, setExistingFiles] = useState<any[]>([]);
+  const [existingFiles, setExistingFiles] = useState<Attachment[]>([]);
   const user = useMemo(() => JSON.parse(localStorage.getItem('user') || '{}'), []);
   const levelOptions = allowedLevels(user.role || 'viewer');
   const screens = useBreakpoint();
@@ -75,7 +90,7 @@ export default function DeviceForm() {
     api
       .get('/config/device_types')
       .then((r) => {
-        const vals = r.data?.map((i: any) => i.value) || [];
+        const vals = r.data?.map((i: { value: string }) => i.value) || [];
         setDeviceTypes([...new Set([...DEFAULT_TYPES, ...vals])]);
       })
       .catch(() => {});
@@ -83,7 +98,6 @@ export default function DeviceForm() {
 
   useEffect(() => {
     if (id) {
-      setLoading(true);
       api
         .get('/devices/' + id)
         .then((res) => {
@@ -95,9 +109,9 @@ export default function DeviceForm() {
             notes: d.notes,
             is_network_involved: d.is_network_involved,
             device_level: d.device_level,
-            ips: (d.ips || []).map((ip: any) => ({ address: ip.address, label: ip.label, _id: ip.id })),
-            macs: (d.macs || []).map((m: any) => ({ address: m.address, label: m.label, _id: m.id })),
-            accounts: (d.accounts || []).map((a: any) => ({
+            ips: (d.ips || []).map((ip: Address) => ({ address: ip.address, label: ip.label, _id: ip.id })),
+            macs: (d.macs || []).map((m: Address) => ({ address: m.address, label: m.label, _id: m.id })),
+            accounts: (d.accounts || []).map((a: Account) => ({
               username: a.username, password: '', notes: a.notes, _id: a.id,
             })),
           });
@@ -111,7 +125,7 @@ export default function DeviceForm() {
     }
   }, [id, form]);
 
-  const onFinish = async (values: any) => {
+  const onFinish = async (values: DeviceValues) => {
     setSaving(true);
     try {
       const payload = {
@@ -121,9 +135,9 @@ export default function DeviceForm() {
         notes: values.notes,
         is_network_involved: values.is_network_involved || false,
         device_level: values.device_level || '一级设备',
-        ips: (values.ips || []).map((x: any) => ({ address: x.address, label: x.label || '' })),
-        macs: (values.macs || []).map((x: any) => ({ address: x.address, label: x.label || '' })),
-        accounts: (values.accounts || []).map((a: any) => ({
+        ips: (values.ips || []).map((x: Address) => ({ address: x.address, label: x.label || '' })),
+        macs: (values.macs || []).map((x: Address) => ({ address: x.address, label: x.label || '' })),
+        accounts: (values.accounts || []).map((a: Account) => ({
           username: a.username, password: a.password, notes: a.notes,
         })),
       };
@@ -162,7 +176,7 @@ export default function DeviceForm() {
         message.success('设备已创建');
         if (pendingFiles.length > 0) {
           const fd = new FormData();
-          pendingFiles.forEach((f) => fd.append('file', f));
+          pendingFiles.forEach((f) => fd.append('files', f));
           try {
             const upRes = await api.post('/devices/' + newId + '/files', fd);
             if (upRes.data.errors?.length) {
@@ -174,8 +188,8 @@ export default function DeviceForm() {
         }
       }
       navigate('/devices');
-    } catch (err: any) {
-      message.error(err.response?.data?.detail || '保存失败');
+    } catch (err) {
+      message.error(getErrorMessage(err, '保存失败'));
     } finally {
       setSaving(false);
     }
@@ -187,7 +201,7 @@ export default function DeviceForm() {
       message.success('账号已删除');
       const res = await api.get('/devices/' + id);
       form.setFieldsValue({
-        accounts: (res.data.accounts || []).map((a: any) => ({
+        accounts: (res.data.accounts || []).map((a: Account) => ({
           username: a.username, password: '', notes: a.notes, _id: a.id,
         })),
       });
@@ -404,7 +418,7 @@ export default function DeviceForm() {
         >
           {isEdit && existingFiles.length > 0 && (
             <div style={{ marginBottom: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {existingFiles.map((f: any) => (
+              {existingFiles.map((f: Attachment) => (
                 <div
                   key={f.id}
                   style={{
@@ -423,7 +437,7 @@ export default function DeviceForm() {
                       className="icon-badge"
                       style={{
                         width: 30, height: 30, borderRadius: 9, fontSize: 14,
-                        background: 'linear-gradient(135deg,#06b6d4,#3b82f6)', boxShadow: 'none',
+                        background: 'var(--gradient)', boxShadow: 'none',
                       }}
                     >
                       <FileTextOutlined />
@@ -475,8 +489,8 @@ export default function DeviceForm() {
                     gap: 12,
                     padding: '10px 14px',
                     borderRadius: 12,
-                    background: 'rgba(59,130,246,0.06)',
-                    border: '1px dashed rgba(59,130,246,0.4)',
+                    background: 'rgba(0,132,119,0.06)',
+                    border: '1px dashed rgba(0,132,119,0.4)',
                   }}
                 >
                   <Space>

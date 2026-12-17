@@ -14,7 +14,9 @@ Write-Log "Watchdog started, watching: $exePath"
 while ($true) {
     $running = Get-Process -Name "DeviceManager" -ErrorAction SilentlyContinue
     
-    if (-not $running) {
+    $flag = Get-Item -LiteralPath (Join-Path $PSScriptRoot "upgrade_applying.flag") -ErrorAction SilentlyContinue
+    $updating = $flag -and ((Get-Date) - $flag.LastWriteTime).TotalMinutes -lt 10
+    if (-not $running -and -not $updating) {
         Write-Log "Service not running, starting..."
         try {
             Start-Process $exePath -WorkingDirectory $PSScriptRoot -WindowStyle Hidden

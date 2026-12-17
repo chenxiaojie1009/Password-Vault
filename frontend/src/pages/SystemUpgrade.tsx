@@ -1,341 +1,239 @@
-import { useState, useEffect, useRef } from 'react';
-import { Card, Button, Space, Typography, message, Upload, Descriptions, Tag, Modal, Spin, Result } from 'antd';
+import { useEffect, useRef, useState } from 'react';
+import { Alert, Button, Modal, Progress, Spin, Typography, Upload, message } from 'antd';
 import {
-  CloudUploadOutlined, RocketOutlined, ReloadOutlined, UndoOutlined, ThunderboltOutlined,
-  CheckCircleOutlined, DatabaseOutlined, DesktopOutlined, SafetyCertificateOutlined, HistoryOutlined,
+  ArrowRightOutlined, CheckCircleFilled, CloudUploadOutlined, DesktopOutlined,
+  FileZipOutlined, LoadingOutlined, ReloadOutlined, SafetyCertificateOutlined,
 } from '@ant-design/icons';
 import api from '../api/client';
+import { getErrorMessage } from '../utils';
 import { PageHeader, SectionCard } from '../components/ui';
+import './upgrade.css';
 
-const { Text } = Typography;
-const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+interface Job {
+  id: string;
+  target: string;
+  previous: string;
+  phase: 'backup' | 'preparing' | 'restarting' | 'checking' | 'rollback' | 'rolled_back' | 'failed' | 'success';
+  message: string;
+  updated_at: string;
+}
 
 interface UpgradeInfo {
   current_version: string;
   frozen: boolean;
   base_dir: string;
   applying: boolean;
+  job: Job | null;
   staged: null | {
     version: string;
     changelog: string;
+    sha256?: string;
     size_bytes: number;
     uploaded_at: string;
   };
 }
 
-const STEPS = [
-  { icon: <CloudUploadOutlined />, title: '上传升级包', desc: 'zip 内含新的 DeviceManager.exe 与 version.json' },
-  { icon: <DatabaseOutlined />, title: '自动备份', desc: '升级前自动备份数据库与 uploads 附件目录' },
-  { icon: <ThunderboltOutlined />, title: '替换重启', desc: '替换程序文件后自动重启服务，旧程序留档' },
-  { icon: <SafetyCertificateOutlined />, title: '数据零丢失', desc: '数据库与附件原样保留，可随时回滚' },
+const steps = [
+  ['上传升级包', '检查程序文件和版本信息'],
+  ['备份数据', '保存数据库和附件快照'],
+  ['替换程序', '保留原程序并重启服务'],
+  ['验证版本', '检查服务是否正常响应'],
 ];
 
 export default function SystemUpgrade() {
   const [info, setInfo] = useState<UpgradeInfo | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [applying, setApplying] = useState(false);
-  const [applyDone, setApplyDone] = useState(false);
-  const pollTimer = useRef<any>(null);
-
-  const fetchInfo = async (silent = false) => {
-    if (!silent) setLoading(true);
-    try {
-      const r = await api.get('/upgrade/info');
-      setInfo(r.data);
-      return r.data as UpgradeInfo;
-    } catch {
-      if (!silent) message.error('获取升级信息失败');
-      return null;
-    } finally {
-      if (!silent) setLoading(false);
-    }
-  };
+  const [refresh, setRefresh] = useState(0);
+  const [error, setError] = useState('');
+  const [upload, setUpload] = useState<number | null>(null);
+  const [pending, setPending] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [offline, setOffline] = useState(false);
+  const [completed, setCompleted] = useState(false);
+  const expected = useRef<Job | null>(null);
+  const busy = pending || !!info?.applying || upload !== null;
+  const job = info?.job;
+  const staged = info?.staged;
+  const reload = () => setRefresh(n => n + 1);
 
   useEffect(() => {
-    fetchInfo();
-    return () => {
-      if (pollTimer.current) clearInterval(pollTimer.current);
+    const controller = new AbortController();
+    let timer: number;
+    const started = Date.now();
+    const poll = async () => {
+      try {
+        const { data } = await api.get<UpgradeInfo>('/upgrade/info', { timeout: 5000, signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setError('');
+        setOffline(false);
+        setInfo(data);
+        if (!data.applying) {
+          const requested = expected.current;
+          if (requested) {
+            expected.current = null;
+            if (data.job?.id !== requested.id) {
+              setError('升级记录已变化，请核对当前版本和升级日志。');
+            } else if (data.job.phase === 'success') {
+              if (data.current_version === requested.target) setCompleted(true);
+              else setError('服务已恢复，但运行版本与目标不符。请检查升级日志。');
+            }
+          }
+          return;
+        }
+        expected.current = data.job;
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        if (!expected.current) {
+          setError(getErrorMessage(err, '无法获取升级状态，请检查服务并刷新。'));
+          return;
+        }
+        setOffline(true);
+      }
+      if (Date.now() - started > 300000) {
+        setError('尚未确认升级结果。请刷新状态，或在运行目录查看 upgrade/upgrade.log。');
+        return;
+      }
+      timer = window.setTimeout(poll, 1800);
     };
-  }, []);
+    void poll();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [refresh]);
 
   const handleUpload = async (file: File): Promise<false> => {
+    if (!/\.zip$/i.test(file.name) || file.size > 300 * 1024 * 1024) {
+      setError('请选择不超过 300 MB 的 ZIP 升级包。');
+      return false;
+    }
     const fd = new FormData();
     fd.append('file', file);
-    setUploading(true);
+    setUpload(0);
+    setError('');
     try {
-      const r = await api.post('/upgrade/upload', fd, { timeout: 300000 });
-      message.success(`升级包上传成功：v${r.data.version}`);
-      fetchInfo(true);
-    } catch (err: any) {
-      message.error(err.response?.data?.detail || '上传失败');
+      await api.post('/upgrade/upload', fd, {
+        timeout: 300000,
+        onUploadProgress: ({ loaded, total }) => setUpload(Math.min(100, Math.round(100 * loaded / (total || file.size)))),
+      });
+      reload();
+    } catch (err) {
+      setError(getErrorMessage(err, '上传失败，请检查升级包并重试。'));
     } finally {
-      setUploading(false);
+      setUpload(null);
     }
     return false;
   };
 
-  const handleApply = async () => {
-    setApplying(true);
-    setApplyDone(false);
+  const changePackage = async (apply: boolean) => {
+    setConfirm(false);
+    setPending(true);
+    setError('');
     try {
-      const r = await api.post('/upgrade/apply');
-      message.success(r.data.message || '升级已开始');
-      let tries = 0;
-      pollTimer.current = setInterval(async () => {
-        tries += 1;
-        try {
-          const res = await api.get('/upgrade/info', { timeout: 5000 });
-          const d = res.data as UpgradeInfo;
-          if (!d.applying && d.current_version) {
-            clearInterval(pollTimer.current);
-            setApplying(false);
-            setApplyDone(true);
-            fetchInfo(true);
-          }
-        } catch {
-          // 服务重启中，连接失败属正常
-        }
-        if (tries > 40) {
-          clearInterval(pollTimer.current);
-          setApplying(false);
-          message.warning('等待超时，请手动刷新页面确认升级结果');
-        }
-      }, 5000);
-    } catch (err: any) {
-      setApplying(false);
-      message.error(err.response?.data?.detail || '升级启动失败');
+      if (apply) {
+        const { data } = await api.post<{ job: Job }>('/upgrade/apply', null, { params: { sha256: staged?.sha256 } });
+        expected.current = data.job;
+        setInfo(prev => prev && { ...prev, applying: true, staged: null, job: data.job });
+      } else {
+        await api.post('/upgrade/cancel');
+        message.success('已移除待升级包');
+      }
+      reload();
+    } catch (err) {
+      setError(getErrorMessage(err, '操作未确认，请刷新状态后再试。'));
+    } finally {
+      setPending(false);
     }
   };
 
-  const handleCancel = async () => {
-    try {
-      await api.post('/upgrade/cancel');
-      message.success('已取消待升级包');
-      fetchInfo(true);
-    } catch {
-      message.error('取消失败');
-    }
-  };
-
-  const fmtSize = (b: number) => (b / 1024 / 1024).toFixed(1) + ' MB';
-
-  const infoTile = (icon: React.ReactNode, label: string, value: React.ReactNode) => (
-    <div
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 12,
-        padding: '14px 16px',
-        borderRadius: 14,
-        background: 'rgba(100,116,139,0.05)',
-        border: '1px solid var(--line)',
-      }}
-    >
-      <span
-        className="icon-badge"
-        style={{
-          width: 38,
-          height: 38,
-          borderRadius: 12,
-          fontSize: 17,
-          background: 'linear-gradient(135deg,#3b82f6,#8b5cf6)',
-          boxShadow: 'none',
-        }}
-      >
-        {icon}
-      </span>
-      <div style={{ minWidth: 0 }}>
-        <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>{label}</div>
-        <div style={{ fontWeight: 600, fontSize: 14, marginTop: 2 }}>{value}</div>
-      </div>
-    </div>
-  );
+  const step = info?.applying
+    ? (offline || job?.phase === 'restarting' ? 2 : job?.phase === 'checking' ? 3 : 1)
+    : staged ? 1 : 0;
+  const verified = job?.phase === 'success' && info?.current_version === job.target;
+  const reinstall = info?.current_version === staged?.version;
 
   return (
-    <div>
-      <PageHeader
-        icon={<ThunderboltOutlined />}
-        gradient="linear-gradient(135deg,#10b981,#3b82f6)"
-        title="系统升级"
-        subtitle="上传升级包，自动备份数据并替换程序"
-        extra={
-          <Button icon={<ReloadOutlined />} onClick={() => fetchInfo()} loading={loading}>
-            刷新
-          </Button>
-        }
-      />
-
-      <Card className="glass-card" style={{ marginBottom: 16 }} styles={{ body: { padding: 20 } }}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 16 }}>
-          {STEPS.map((s, i) => (
-            <div key={s.title} style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
-              <span
-                className="icon-badge"
-                style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 11,
-                  fontSize: 16,
-                  background: 'linear-gradient(135deg,#10b981,#3b82f6)',
-                  boxShadow: 'none',
-                }}
-              >
-                {s.icon}
-              </span>
+    <>
+      <PageHeader title="系统升级" subtitle="管理当前版本和升级包"
+        extra={<Button icon={<ReloadOutlined />} onClick={reload} disabled={pending || upload !== null}>刷新状态</Button>} />
+      {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
+      {!info ? (!error && <div className="page-loading"><Spin />正在读取版本信息</div>) : (
+        <div className="upgrade-layout">
+          <div className="upgrade-main">
+            <section className="release-banner">
+              <div className="release-emblem"><DesktopOutlined /></div>
               <div>
-                <div style={{ fontWeight: 600, fontSize: 13.5 }}>
-                  <span style={{ color: 'var(--text-muted)', marginRight: 6 }}>{i + 1}.</span>
-                  {s.title}
+                <div>当前版本</div>
+                <strong>v{info.current_version}</strong>
+              </div>
+              <span className="release-env">{info.frozen ? 'Windows 独立版' : '开发模式'}</span>
+            </section>
+            {!info.frozen && <Alert showIcon type="info" message="开发模式可以上传和校验升级包。请在打包后的 Windows 程序中执行升级。" />}
+            {job && !info.applying && !staged && (
+              <Alert showIcon type={verified ? 'success' : 'warning'}
+                message={verified ? '上次升级已完成' : '上次升级未完成'}
+                description={<div className="job-note">{job.updated_at.replace('T', ' ')} · {verified || job.phase !== 'success' ? job.message : '当前版本与升级目标不符'}
+                  {!verified && <div>详细记录保存在 upgrade/upgrade.log</div>}</div>} />
+            )}
+            <SectionCard title={info.applying ? '正在升级' : staged ? '确认升级包' : '上传升级包'} icon={<FileZipOutlined />}>
+              {info.applying ? (
+                <div className="upgrade-progress" role="status">
+                  <Spin size="large" />
+                  <h3>{offline ? '等待服务重新连接' : job?.message || '正在处理升级'}</h3>
+                  <p>目标版本 v{job?.target} · 服务恢复后自动核对版本</p>
                 </div>
-                <div style={{ color: 'var(--text-sub)', fontSize: 12.5, marginTop: 3, lineHeight: 1.6 }}>{s.desc}</div>
-              </div>
-            </div>
-          ))}
-        </div>
-      </Card>
-
-      <SectionCard
-        icon={<DesktopOutlined />}
-        title="当前版本"
-        style={{ marginBottom: 16 }}
-        bodyStyle={{ paddingTop: 16 }}
-      >
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 14 }}>
-          {infoTile(
-            <RocketOutlined />,
-            '当前版本',
-            <Tag color="blue" style={{ fontSize: 13, padding: '1px 12px' }}>
-              v{info?.current_version || '-'}
-            </Tag>,
-          )}
-          {infoTile(<DesktopOutlined />, '运行环境', info?.frozen ? <Tag color="green">独立程序 (EXE)</Tag> : <Tag>开发模式</Tag>)}
-          {infoTile(
-            <ThunderboltOutlined />,
-            '升级状态',
-            info?.applying ? <Tag color="orange">升级进行中</Tag> : <Tag color="default">正常</Tag>,
-          )}
-          {infoTile(<DatabaseOutlined />, '运行目录', <Text style={{ fontSize: 12, fontFamily: MONO }} copyable>{info?.base_dir || '-'}</Text>)}
-        </div>
-      </SectionCard>
-
-      <SectionCard
-        icon={<CloudUploadOutlined />}
-        title="上传升级包"
-        style={{ marginBottom: 16 }}
-        bodyStyle={{ paddingTop: 16 }}
-      >
-        <Upload.Dragger
-          accept=".zip"
-          maxCount={1}
-          showUploadList={false}
-          disabled={!!info?.staged || uploading}
-          beforeUpload={handleUpload as any}
-        >
-          <p className="ant-upload-drag-icon">
-            <CloudUploadOutlined style={{ color: 'var(--primary)' }} />
-          </p>
-          <p className="ant-upload-text">点击或拖拽上传升级包（.zip）</p>
-          <p className="ant-upload-hint">
-            升级包需包含：DeviceManager.exe（新版本程序）+ version.json（版本信息）
-            <br />
-            {info?.staged ? '已有待升级包，请先取消或直接升级' : '文件最大 300MB'}
-          </p>
-        </Upload.Dragger>
-      </SectionCard>
-
-      {info?.staged && (
-        <Card
-          className="glass-card top-sheen"
-          style={{
-            marginBottom: 16,
-            borderColor: 'rgba(16,185,129,0.45)',
-            boxShadow: '0 12px 32px rgba(16,185,129,0.14)',
-            animation: 'fadeInUp .45s cubic-bezier(0.22,1,0.36,1) both',
-          }}
-          title={
-            <Space>
-              <CheckCircleOutlined style={{ color: '#10b981' }} /> 待升级包已就绪
-            </Space>
-          }
-          styles={{ body: { paddingTop: 14 } }}
-        >
-          <Descriptions size="small" column={{ xs: 1, sm: 3 }} style={{ marginBottom: 14 }}>
-            <Descriptions.Item label="新版本">
-              <Tag color="green" style={{ fontSize: 14 }}>
-                v{info.staged.version}
-              </Tag>
-            </Descriptions.Item>
-            <Descriptions.Item label="大小">{fmtSize(info.staged.size_bytes)}</Descriptions.Item>
-            <Descriptions.Item label="上传时间">{info.staged.uploaded_at}</Descriptions.Item>
-          </Descriptions>
-
-          {info.staged.changelog && (
-            <div
-              style={{
-                marginBottom: 16,
-                padding: '14px 16px',
-                borderRadius: 14,
-                background: 'rgba(16,185,129,0.08)',
-                border: '1px solid rgba(16,185,129,0.25)',
-              }}
-            >
-              <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6, color: '#047857' }}>
-                <HistoryOutlined /> 更新说明
-              </div>
-              <div style={{ whiteSpace: 'pre-wrap', fontSize: 13, color: 'var(--text-sub)', lineHeight: 1.7 }}>
-                {info.staged.changelog}
-              </div>
-            </div>
-          )}
-
-          <Space wrap>
-            <Button
-              type="primary"
-              className="gradient-btn"
-              icon={<RocketOutlined />}
-              size="large"
-              loading={applying}
-              onClick={handleApply}
-            >
-              立即升级
-            </Button>
-            <Button icon={<UndoOutlined />} disabled={applying} onClick={handleCancel}>
-              取消升级包
-            </Button>
-          </Space>
-        </Card>
-      )}
-
-      <Modal open={applying} footer={null} closable={false} width={380}>
-        <div style={{ textAlign: 'center', padding: '24px 0' }}>
-          <Spin size="large" />
-          <div style={{ marginTop: 18, fontWeight: 600, fontSize: 16 }}>正在升级…</div>
-          <div style={{ marginTop: 8, color: 'var(--text-sub)', fontSize: 13, lineHeight: 1.8 }}>
-            数据已自动备份，正在替换程序文件并重启服务
-            <br />
-            请勿关闭页面
+              ) : staged ? (
+                <div className="staged-file">
+                  <div className="version-change">v{info.current_version} <ArrowRightOutlined /> <b>v{staged.version}</b></div>
+                  <p>{(staged.size_bytes / 1048576).toFixed(1)} MB · {staged.uploaded_at} 上传</p>
+                  {staged.changelog && <div className="change-notes">{staged.changelog}</div>}
+                  {staged.sha256 ? <div className="hash-note">程序 SHA-256 <Typography.Text copyable>{staged.sha256}</Typography.Text></div>
+                    : <Alert type="warning" message="旧版暂存文件缺少校验信息，请移除后重新上传。" />}
+                  {job?.phase === 'failed' && job.target === staged.version && <Alert type="error" message={job.message} />}
+                  <div className="release-actions">
+                    <Button type="primary" loading={pending} disabled={!info.frozen || !staged.sha256} onClick={() => setConfirm(true)}>
+                      {reinstall ? '重新安装' : '开始升级'}
+                    </Button>
+                    <Button disabled={busy} onClick={() => void changePackage(false)}>移除升级包</Button>
+                  </div>
+                </div>
+              ) : (
+                <Upload.Dragger accept=".zip" maxCount={1} multiple={false} showUploadList={false} disabled={busy}
+                  beforeUpload={handleUpload} className="upgrade-drop">
+                  <div className="drop-content">
+                    <CloudUploadOutlined />
+                    {upload === null ? (
+                      <><h3>将 ZIP 升级包拖到这里</h3><p>最大 300 MB</p><span className="choose-package">选择文件</span></>
+                    ) : (
+                      <><h3>{upload === 100 ? '正在校验文件' : '正在上传升级包'}</h3><Progress percent={upload} status="active" /></>
+                    )}
+                  </div>
+                </Upload.Dragger>
+              )}
+              <p className="package-hint"><SafetyCertificateOutlined /> 仅使用可信来源的升级包。ZIP 根目录应包含 DeviceManager.exe 和 version.json。</p>
+            </SectionCard>
           </div>
+          <aside>
+            <SectionCard title="升级流程">
+              <ol className="upgrade-steps">
+                {steps.map(([title, desc], i) => (
+                  <li key={title} className={i < step ? 'done' : i === step ? 'active' : ''}>
+                    <span>{i < step ? <CheckCircleFilled /> : i === step && busy ? <LoadingOutlined /> : i + 1}</span>
+                    <div><b>{title}</b><p>{desc}</p></div>
+                  </li>
+                ))}
+              </ol>
+              <div className="install-dir">运行目录<Typography.Text copyable>{info.base_dir}</Typography.Text></div>
+            </SectionCard>
+          </aside>
         </div>
+      )}
+      <Modal title={reinstall ? '确认重新安装当前版本？' : '确认升级到 v' + staged?.version + '？'}
+        open={confirm} onCancel={() => setConfirm(false)} onOk={() => void changePackage(true)} okText="确认并重启">
+        系统会先备份数据库和附件，然后重启服务。重启期间所有用户会短暂断开连接，请确认已保存工作。
       </Modal>
-
-      <Modal open={applyDone} footer={null} closable={false} width={400}>
-        <Result
-          status="success"
-          title="升级完成"
-          subTitle={
-            <>
-              服务已重启，当前版本{' '}
-              <Tag color="green">v{info?.current_version || '-'}</Tag>
-            </>
-          }
-          extra={
-            <Button type="primary" onClick={() => window.location.reload()}>
-              刷新页面
-            </Button>
-          }
-        />
+      <Modal open={completed} title="升级完成" closable={false} footer={<Button type="primary" onClick={() => window.location.reload()}>加载新版界面</Button>}>
+        已确认服务运行在 v{info?.current_version}。刷新后即可使用新版界面。
       </Modal>
-    </div>
+    </>
   );
 }

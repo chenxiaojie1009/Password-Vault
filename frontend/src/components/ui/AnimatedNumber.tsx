@@ -11,14 +11,15 @@ interface Props {
 }
 
 /** 数字滚动动画：从上一个值缓动到新值 */
-export default function AnimatedNumber({ value, duration = 900, className, style, formatter }: Props) {
+export default function AnimatedNumber({ value, duration = 480, className, style, formatter }: Props) {
   const [display, setDisplay] = useState(0);
   const fromRef = useRef(0);
 
   useEffect(() => {
     const from = fromRef.current;
     const target = Number.isFinite(value) ? value : 0;
-    if (from === target) {
+    if (from === target || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      fromRef.current = target;
       setDisplay(target);
       return;
     }

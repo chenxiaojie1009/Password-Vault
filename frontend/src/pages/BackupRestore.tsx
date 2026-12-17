@@ -1,4 +1,5 @@
-import { useState, useEffect, useMemo } from 'react';
+import { usePageLoad } from '../hooks/usePageLoad';
+import { useState, useCallback, useMemo } from 'react';
 import { Card, Button, Table, Space, Typography, message, Popconfirm, Upload, Tag, Tooltip } from 'antd';
 import {
   CloudUploadOutlined, DownloadOutlined, HistoryOutlined, RestOutlined,
@@ -29,20 +30,18 @@ export default function BackupRestore() {
   const [loading, setLoading] = useState(false);
   const [migrationBusy, setMigrationBusy] = useState(false);
 
-  const fetchBackups = async () => {
+  const loadBackups = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     try {
-      const r = await api.get('/backups');
+      const r = await api.get('/backups', { signal });
       setBackups(r.data || []);
     } catch {
-      message.error('获取备份列表失败');
+      if (!signal.aborted) message.error('获取备份列表失败');
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  };
-  useEffect(() => {
-    fetchBackups();
   }, []);
+  const fetchBackups = usePageLoad(loadBackups);
 
   const handleCreate = async () => {
     try {
@@ -133,7 +132,7 @@ export default function BackupRestore() {
                 height: 32,
                 borderRadius: 10,
                 fontSize: 15,
-                background: 'linear-gradient(135deg,#10b981,#3b82f6)',
+                background: 'var(--gradient)',
                 boxShadow: 'none',
               }}
             >
@@ -164,7 +163,7 @@ export default function BackupRestore() {
         title: '操作',
         width: 170,
         align: 'right' as const,
-        render: (_: any, r: BackupInfo) => (
+        render: (_: unknown, r: BackupInfo) => (
           <Space size={2}>
             <Popconfirm title="确定还原此备份？" description="当前数据将先自动备份" onConfirm={() => handleRestore(r.filename)}>
               <Tooltip title="还原此备份">
@@ -196,7 +195,7 @@ export default function BackupRestore() {
                   height: 36,
                   borderRadius: 11,
                   fontSize: 16,
-                  background: 'linear-gradient(135deg,#3b82f6,#8b5cf6)',
+                  background: 'var(--gradient)',
                   boxShadow: 'none',
                 }}
               >
@@ -227,7 +226,7 @@ export default function BackupRestore() {
             >
               立即备份
             </Button>
-            <Upload accept=".db" maxCount={1} showUploadList={false} beforeUpload={handleUploadRestore as any}>
+            <Upload accept=".db" maxCount={1} showUploadList={false} beforeUpload={handleUploadRestore}>
               <Button size="large" icon={<CloudUploadOutlined />}>
                 上传还原
               </Button>
@@ -245,7 +244,7 @@ export default function BackupRestore() {
             <Button size="large" icon={<DownloadOutlined />} loading={migrationBusy} onClick={handleExportMigration}>
               下载整包迁移
             </Button>
-            <Upload accept=".zip" maxCount={1} showUploadList={false} beforeUpload={handleImportMigration as any}>
+            <Upload accept=".zip" maxCount={1} showUploadList={false} beforeUpload={handleImportMigration}>
               <Button size="large" icon={<CloudUploadOutlined />}>
                 导入整包迁移
               </Button>

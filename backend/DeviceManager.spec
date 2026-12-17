@@ -3,7 +3,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('frontend-dist', 'frontend/dist')],
+    datas=[('../frontend/dist', 'frontend/dist'), ('../deploy/version.json', '.')],
     hiddenimports=['passlib.handlers.bcrypt', 'openpyxl', 'apscheduler', 'cryptography.fernet'],
     hookspath=[],
     hooksconfig={},

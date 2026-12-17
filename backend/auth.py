@@ -13,11 +13,7 @@ from database import get_db
 from models import User, beijing_now
 import base64, hashlib, secrets, threading
 
-# Base directory: same convention as main.py (frozen bundle -> next to the exe)
-if getattr(sys, "frozen", False):
-    BASE_DIR = os.path.dirname(sys.executable)
-else:
-    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+from runtime_paths import BASE_DIR
 
 SECRET_KEY_FILE = os.path.join(BASE_DIR, "secret.key")
 

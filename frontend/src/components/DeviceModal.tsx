@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Modal, Descriptions, Table, Tag, Typography, Button, Space, message, Avatar, Skeleton, Spin, Grid } from 'antd';
+import { Modal, Descriptions, Table, Tag, Typography, Button, Space, message, Avatar, Skeleton, Grid } from 'antd';
 import {
   EyeOutlined, EditOutlined, EyeInvisibleOutlined, DownloadOutlined, CopyOutlined,
   FileOutlined, GlobalOutlined, HddOutlined, PaperClipOutlined, UserOutlined,
@@ -16,6 +16,7 @@ const { useBreakpoint } = Grid;
 
 interface Props {
   open: boolean;
+  embedded?: boolean;
   detailId: number | null;
   editId: number | null;
   onClose: () => void;
@@ -67,7 +68,7 @@ const SectionTitle = ({ icon, children }: { icon: React.ReactNode; children: Rea
         height: 24,
         borderRadius: 8,
         fontSize: 12,
-        background: 'linear-gradient(135deg,#3b82f6,#8b5cf6)',
+        background: 'var(--gradient)',
         boxShadow: 'none',
       }}
     >
@@ -77,13 +78,12 @@ const SectionTitle = ({ icon, children }: { icon: React.ReactNode; children: Rea
   </div>
 );
 
-export default function DeviceModal({ open, detailId, editId, onClose, onLoaded }: Props) {
+export default function DeviceModal({ open, detailId, editId, onClose, onLoaded, embedded = false }: Props) {
   const navigate = useNavigate();
   const screen = useBreakpoint();
   const [device, setDevice] = useState<DeviceDetail | null>(null);
   const [loading, setLoading] = useState(open);
   const [files, setFiles] = useState<DeviceFile[]>([]);
-  const [loadedId, setLoadedId] = useState<number | null>(null);
   const narrowDetail = screen.md === false;
   const actualId = detailId || editId;
   const isView = Boolean(detailId);
@@ -91,7 +91,6 @@ export default function DeviceModal({ open, detailId, editId, onClose, onLoaded 
   const canReveal = canRevealSecrets(user.role);
   const { reset: resetSecrets, ...secrets } = useSecretReveal();
   const onCloseRef = useRef(onClose);
-  // xxl 下在列表中打开详情时，不随 xl 路由弹窗切入全屏遮罩层。
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -103,30 +102,18 @@ export default function DeviceModal({ open, detailId, editId, onClose, onLoaded 
   }, [resetSecrets]);
 
   useEffect(() => {
-    if (!open) {
-      setLoading(false);
-      return;
-    }
+    if (!open) return;
     if (!actualId) {
       navigate('/devices/new');
       onCloseRef.current();
       return;
     }
     let cancelled = false;
-    let loaded = false;
-    const requestId = actualId;
-    setLoading(true);
-    setLoadedId(null);
-    setDevice(null);
-    setFiles([]);
-    resetSecrets();
 
     api
       .get('/devices/' + actualId)
       .then((res) => {
         if (!cancelled && open) {
-          loaded = true;
-          setLoadedId(requestId);
           setDevice({
             ...res.data,
             notes: res.data.notes ?? '',
@@ -141,7 +128,7 @@ export default function DeviceModal({ open, detailId, editId, onClose, onLoaded 
         if (!cancelled) message.error(getErrorMessage(err, '加载设备详情失败'));
       })
       .finally(() => {
-        if (!cancelled && loaded) {
+        if (!cancelled) {
           setLoading(false);
           onLoaded?.();
         }
@@ -157,17 +144,17 @@ export default function DeviceModal({ open, detailId, editId, onClose, onLoaded 
     return () => {
       cancelled = true;
     };
-  }, [open, actualId, navigate, resetSecrets, onLoaded]);
+  }, [open, actualId, navigate, onLoaded]);
 
   // 独立详情路由打开时也应能用 Esc 返回（包括残留的 ?focus=）。
   useEffect(() => {
-    if (!open) return;
+    if (!open || !embedded) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !document.querySelector('.ant-modal-wrap:has(.ant-modal-content)')) handleClose();
+      if (e.key === 'Escape' && !e.defaultPrevented) handleClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, handleClose]);
+  }, [open, embedded, handleClose]);
 
   const loadPassword = useCallback(async (id: number): Promise<string> => {
     try {
@@ -206,7 +193,7 @@ export default function DeviceModal({ open, detailId, editId, onClose, onLoaded 
       width: 128,
       render: (v: string) => (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, maxWidth: '100%' }}>
-          <Avatar size={24} style={{ background: 'linear-gradient(135deg,#3b82f6,#8b5cf6)', fontSize: 12 }}>
+          <Avatar size={24} style={{ background: 'var(--gradient)', fontSize: 12 }}>
             {(v || '?').slice(0, 1).toUpperCase()}
           </Avatar>
           <span style={{ fontWeight: 500, minWidth: 0, overflowWrap: 'anywhere' }}>{v}</span>
@@ -313,183 +300,176 @@ export default function DeviceModal({ open, detailId, editId, onClose, onLoaded 
       </div>
     );
 
-  return (
-    <Modal
-      className="device-detail-modal"
-      open={open}
-      onCancel={handleClose}
-      // 宽屏（≥1600px）时详情直接嵌在右侧面板；其余宽度走页面级弹窗。
-      getContainer={screen.xxl && detailId ? () => document.querySelector('.detail-pane') || document.body : undefined}
-      width={screen.xxl && detailId ? '100%' : 'min(780px, 100%)'}
-      centered
-      styles={{
-        ...(screen.xxl && detailId ? {} : {
-          body: { maxHeight: 'calc(100dvh - 150px)', overflowY: 'auto', overflowX: 'hidden' },
-        }),
-      }}
-      title={
-        <div className="device-detail-title detail-modal-only">
-          {device ? <div className="device-detail-heading">{device.name}</div> : <span style={{ fontWeight: 650 }}>设备详情</span>}
-          <Space size={[6, 6]} wrap>
-            {device?.device_type && <Tag color={TYPE_COLORS[device.device_type] || 'default'}>{device.device_type}</Tag>}
-            {device?.device_level && <Tag color={LEVEL_COLORS[device.device_level] || 'default'}>{device.device_level}</Tag>}
-            {device?.is_network_involved && <Tag color="red">涉网</Tag>}
-          </Space>
+  const title = (
+    <div className="device-detail-title detail-modal-only">
+      {device ? <div className="device-detail-heading">{device.name}</div> : <span style={{ fontWeight: 650 }}>设备详情</span>}
+      <Space size={[6, 6]} wrap>
+        {device?.device_type && <Tag color={TYPE_COLORS[device.device_type] || 'default'}>{device.device_type}</Tag>}
+        {device?.device_level && <Tag color={LEVEL_COLORS[device.device_level] || 'default'}>{device.device_level}</Tag>}
+        {device?.is_network_involved && <Tag color="red">涉网</Tag>}
+      </Space>
+    </div>
+  );
+  const actions = (
+    <div className="device-detail-actions">
+      <Button onClick={handleClose}>关闭</Button>
+      {isView && device && canEditDevice(user.role, device?.device_level || '一级设备') && (
+        <Button
+          type="primary"
+          className="gradient-btn"
+          icon={<EditOutlined />}
+          onClick={() => {
+            resetSecrets();
+            navigate('/devices/' + actualId + '/edit');
+          }}
+        >
+          编辑设备
+        </Button>
+      )}
+    </div>
+  );
+  const content = loading ? (
+    <Skeleton active paragraph={{ rows: 8 }} title={{ width: '40%' }} />
+  ) : !device ? (
+    <div className="detail-modal-loader">设备详情未加载成功，请重试。</div>
+  ) : (
+    <>
+      <Descriptions column={narrowDetail ? 1 : 2} size="small" bordered>
+        <Descriptions.Item label="设备名称">{device.name}</Descriptions.Item>
+        <Descriptions.Item label="位置">{device.location || '-'}</Descriptions.Item>
+        <Descriptions.Item label="创建时间">{formatDateTime(device.created_at, true)}</Descriptions.Item>
+        <Descriptions.Item label="更新时间">{formatDateTime(device.updated_at, true)}</Descriptions.Item>
+        <Descriptions.Item label="账号数量">
+          <Tag color="blue">{device.accounts?.length || 0} 个</Tag>
+        </Descriptions.Item>
+        <Descriptions.Item label="涉网设备">
+          {device.is_network_involved ? <Tag color="red">是</Tag> : <Tag>否</Tag>}
+        </Descriptions.Item>
+        <Descriptions.Item label="备注" span={2}>
+          {device.notes || '-'}
+        </Descriptions.Item>
+      </Descriptions>
+
+      <SectionTitle icon={<GlobalOutlined />}>IP 地址</SectionTitle>
+      {addressList(device.ips || [])}
+
+      <SectionTitle icon={<HddOutlined />}>MAC 地址</SectionTitle>
+      {addressList(device.macs || [])}
+
+      <SectionTitle icon={<UserOutlined />}>账号密码</SectionTitle>
+      {canReveal ? (
+        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>
+          密码按需解密，显示后 30 秒自动隐藏并清除本地明文。
         </div>
-      }
-      footer={
-        <div className="device-detail-actions">
-          <Button onClick={handleClose}>关闭</Button>
-          {isView && canEditDevice(user.role, device?.device_level || '一级设备') && (
-            <Button
-              type="primary"
-              className="gradient-btn"
-              icon={<EditOutlined />}
-              onClick={() => {
-                navigate('/devices/' + actualId + '/edit');
-                handleClose();
+      ) : (
+        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>
+          当前角色无权查看密码明文，可查看账号与备注信息。
+        </div>
+      )}
+      {(device.accounts || []).length === 0 ? <Text type="secondary">暂无账号</Text> : <>
+        <div className="device-account-mobile">
+          {(device.accounts || []).map((a) => {
+            const strength = secrets.visible[a.id] && secrets.values[a.id] ? evaluatePasswordStrength(secrets.values[a.id]) : null;
+            return (
+            <div key={a.id} className="device-account-card">
+              <div className="device-account-user">
+                <Avatar size={24} style={{ background: 'var(--gradient)', fontSize: 12 }}>
+                  {(a.username || '?').slice(0, 1).toUpperCase()}
+                </Avatar>
+                <span>{a.username}</span>
+                {strength && <Tag color={strength.color} style={{ fontSize: 10 }}>{strength.label}</Tag>}
+              </div>
+              <div className="device-account-secret">
+                <span>{secrets.visible[a.id] ? secrets.values[a.id] || '' : '••••••••'}</span>
+                <Button type="text" size="small" icon={secrets.visible[a.id] ? <EyeInvisibleOutlined /> : <EyeOutlined />} disabled={!canReveal} aria-label={secrets.visible[a.id] ? '隐藏密码' : '显示密码'} onClick={() => void togglePwd(a.id)} />
+                <Button type="text" size="small" icon={<CopyOutlined />} disabled={!canReveal} aria-label="复制密码" onClick={() => void copySecret(a.id)} />
+              </div>
+              {a.notes && <div className="device-account-note">{a.notes}</div>}
+              {a.updated_at && <div className="device-account-note">更新于 {formatDateTime(a.updated_at, true)}</div>}
+            </div>
+            );
+          })}
+        </div>
+        <div className="device-account-table">
+          <Table rowKey="id" columns={acctColumns} dataSource={device.accounts || []} pagination={false} size="small" scroll={{ x: 'max-content' }} />
+        </div>
+      </>}
+
+      <SectionTitle icon={<PaperClipOutlined />}>附件</SectionTitle>
+      {files.length === 0 ? (
+        <Text type="secondary">暂无附件</Text>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {files.map((f) => (
+            <div
+              key={f.id}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                padding: '10px 14px',
+                borderRadius: 12,
+                background: 'rgba(100,116,139,0.05)',
+                border: '1px solid var(--line)',
               }}
             >
-              编辑设备
-            </Button>
-          )}
-        </div>
-      }
-    >
-      {open && !detailId && actualId && <Spin fullscreen className="detail-modal-spinner" />}
-      {loading && device && loadedId === actualId ? (
-        <div className="detail-modal-loader"><Spin /> 正在加载设备详情…</div>
-      ) : !device ? (
-        !loading || loadedId !== actualId ? (
-          <div className="detail-modal-loader">设备详情未加载成功，请重试。</div>
-        ) : (
-          <Skeleton active paragraph={{ rows: 8 }} title={{ width: '40%' }} />
-        )
-      ) : (
-        <>
-          <Descriptions column={narrowDetail ? 1 : 2} size="small" bordered>
-            <Descriptions.Item label="设备名称">{device.name}</Descriptions.Item>
-            <Descriptions.Item label="位置">{device.location || '-'}</Descriptions.Item>
-            <Descriptions.Item label="创建时间">{formatDateTime(device.created_at, true)}</Descriptions.Item>
-            <Descriptions.Item label="更新时间">{formatDateTime(device.updated_at, true)}</Descriptions.Item>
-            <Descriptions.Item label="账号数量">
-              <Tag color="blue">{device.accounts?.length || 0} 个</Tag>
-            </Descriptions.Item>
-            <Descriptions.Item label="涉网设备">
-              {device.is_network_involved ? <Tag color="red">是</Tag> : <Tag>否</Tag>}
-            </Descriptions.Item>
-            <Descriptions.Item label="备注" span={2}>
-              {device.notes || '-'}
-            </Descriptions.Item>
-          </Descriptions>
-
-          <SectionTitle icon={<GlobalOutlined />}>IP 地址</SectionTitle>
-          {addressList(device.ips || [])}
-
-          <SectionTitle icon={<HddOutlined />}>MAC 地址</SectionTitle>
-          {addressList(device.macs || [])}
-
-          <SectionTitle icon={<UserOutlined />}>账号密码</SectionTitle>
-          {canReveal ? (
-            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>
-              密码按需解密，显示后 30 秒自动隐藏并清除本地明文。
-            </div>
-          ) : (
-            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>
-              当前角色无权查看密码明文，可查看账号与备注信息。
-            </div>
-          )}
-          {(device.accounts || []).length === 0 ? <Text type="secondary">暂无账号</Text> : <>
-            <div className="device-account-mobile">
-              {(device.accounts || []).map((a) => {
-                const strength = secrets.visible[a.id] && secrets.values[a.id] ? evaluatePasswordStrength(secrets.values[a.id]) : null;
-                return (
-                <div key={a.id} className="device-account-card">
-                  <div className="device-account-user">
-                    <Avatar size={24} style={{ background: 'linear-gradient(135deg,#3b82f6,#8b5cf6)', fontSize: 12 }}>
-                      {(a.username || '?').slice(0, 1).toUpperCase()}
-                    </Avatar>
-                    <span>{a.username}</span>
-                    {strength && <Tag color={strength.color} style={{ fontSize: 10 }}>{strength.label}</Tag>}
-                  </div>
-                  <div className="device-account-secret">
-                    <span>{secrets.visible[a.id] ? secrets.values[a.id] || '' : '••••••••'}</span>
-                    <Button type="text" size="small" icon={secrets.visible[a.id] ? <EyeInvisibleOutlined /> : <EyeOutlined />} disabled={!canReveal} aria-label={secrets.visible[a.id] ? '隐藏密码' : '显示密码'} onClick={() => void togglePwd(a.id)} />
-                    <Button type="text" size="small" icon={<CopyOutlined />} disabled={!canReveal} aria-label="复制密码" onClick={() => void copySecret(a.id)} />
-                  </div>
-                  {a.notes && <div className="device-account-note">{a.notes}</div>}
-                  {a.updated_at && <div className="device-account-note">更新于 {formatDateTime(a.updated_at, true)}</div>}
-                </div>
-                );
-              })}
-            </div>
-            <div className="device-account-table">
-              <Table rowKey="id" columns={acctColumns} dataSource={device.accounts || []} pagination={false} size="small" scroll={{ x: 'max-content' }} />
-            </div>
-          </>}
-
-          <SectionTitle icon={<PaperClipOutlined />}>附件</SectionTitle>
-          {files.length === 0 ? (
-            <Text type="secondary">暂无附件</Text>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {files.map((f) => (
-                <div
-                  key={f.id}
+              <div className="device-file-info">
+                <span
+                  className="icon-badge"
                   style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 12,
-                    padding: '10px 14px',
-                    borderRadius: 12,
-                    background: 'rgba(100,116,139,0.05)',
-                    border: '1px solid var(--line)',
+                    width: 30,
+                    height: 30,
+                    borderRadius: 9,
+                    fontSize: 14,
+                    background: 'var(--gradient)',
+                    boxShadow: 'none',
                   }}
                 >
-                  <div className="device-file-info">
-                    <span
-                      className="icon-badge"
-                      style={{
-                        width: 30,
-                        height: 30,
-                        borderRadius: 9,
-                        fontSize: 14,
-                        background: 'linear-gradient(135deg,#06b6d4,#3b82f6)',
-                        boxShadow: 'none',
-                      }}
-                    >
-                      <FileOutlined />
-                    </span>
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div className="device-file-name">{f.original_filename}</div>
-                      <div style={{ color: 'var(--text-muted)', fontSize: 12, overflowWrap: 'anywhere' }}>
-                        {f.file_type?.toUpperCase()} · {formatSize(f.file_size)} · {f.upload_by_name}
-                      </div>
-                    </div>
+                  <FileOutlined />
+                </span>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="device-file-name">{f.original_filename}</div>
+                  <div style={{ color: 'var(--text-muted)', fontSize: 12, overflowWrap: 'anywhere' }}>
+                    {f.file_type?.toUpperCase()} · {formatSize(f.file_size)} · {f.upload_by_name}
                   </div>
-                  <Button
-                    size="small"
-                    type="text"
-                    icon={<DownloadOutlined />}
-                    aria-label={`下载 ${f.original_filename}`}
-                    onClick={async () => {
-                      try {
-                        const res = await api.get('/files/' + f.id + '/download', { responseType: 'blob' });
-                        downloadBlob(res.data, f.original_filename);
-                      } catch (err) {
-                        message.error(getErrorMessage(err, '下载失败'));
-                      }
-                    }}
-                  >
-                    下载
-                  </Button>
                 </div>
-              ))}
+              </div>
+              <Button
+                size="small"
+                type="text"
+                icon={<DownloadOutlined />}
+                aria-label={`下载 ${f.original_filename}`}
+                onClick={async () => {
+                  try {
+                    const res = await api.get('/files/' + f.id + '/download', { responseType: 'blob' });
+                    downloadBlob(res.data, f.original_filename);
+                  } catch (err) {
+                    message.error(getErrorMessage(err, '下载失败'));
+                  }
+                }}
+              >
+                下载
+              </Button>
             </div>
-          )}
-        </>
+          ))}
+        </div>
       )}
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div className="inline-detail">
+        <div className="inline-detail-head">{title}{actions}</div>
+        <div className="inline-detail-body" key={actualId}>{content}</div>
+      </div>
+    );
+  }
+  return (
+    <Modal className="device-detail-modal" open={open} onCancel={handleClose}
+      width="min(780px, 100%)" centered title={title} footer={actions}>
+      {content}
     </Modal>
   );
 }

@@ -4,11 +4,12 @@
 
 ## 📥 下载
 
-最新版 Windows 程序与 Android APK 见 **[Releases](https://github.com/chenxiaojie1009/Password-Vault/releases/latest)**：
+本地 Windows 构建见 `deploy/`。已发布版本见 [Releases](https://github.com/chenxiaojie1009/Password-Vault/releases/latest)。
 
-- `DeviceManager.exe` — Windows 独立可执行文件（当前版本 **261216**，免安装 Python）
+- `DeviceManager.exe` — Windows 独立可执行文件（当前版本 **261217**，免安装 Python）
+- `DeviceManager-Windows-v261217.zip` — Windows 免安装包，含程序、版本信息、启动及守护脚本。新安装时解压到可写目录，双击 `启动.vbs`。已有数据的用户请先阅读下方「Windows 在线升级」。
 - `DeviceManager-v261216.apk` — Android 客户端（重新构建过，签名与旧版不同，需先卸载旧版再安装）
-- `DeviceManager-upgrade-v261216.zip` — 在线升级包（内含 `DeviceManager.exe` + `version.json`，供「系统升级」页面上传）
+- `DeviceManager-upgrade-v261217.zip` — 在线升级包（内含 `DeviceManager.exe` + `version.json`，供「系统升级」页面上传）
 - `version.json` — 版本信息，自建在线升级包时与 `DeviceManager.exe` 一起打 zip
 
 ## ✨ 功能
@@ -45,9 +46,14 @@
 - 📊 **数据概览** — 首页仪表盘：设备/账号/用户/今日操作统计 + 类型分布 + 最近活动（管理员可见）
 - 🔒 **首次改密** — 新用户首次登录强制修改默认密码
 - 🛡️ **密码强度** — 5 维度评分（长度/大小写/数字/特殊字符），修改密码时实时显示强度条
-- 🎨 **界面与动效**（v2.1.3）— 玻璃拟态视觉 + 渐变主题，侧边栏选中动效、面包屑、`Ctrl+K` 快速跳转、移动端抽屉导航；数据概览含环形类型分布图与操作动态流；设备列表支持**表格 / 卡片**双视图一键切换
+- 🎨 **界面与动效** — 分组导航、`Ctrl+K` 搜索、移动端抽屉、设备表格和卡片视图。系统开启减少动态效果时，跳过入场和图表动画。
 - 📱 **移动端适配** — PWA 支持，手机添加到主屏幕，小屏自动切换卡片布局；另有 **Android APK**（`android/` 目录）可打包安装
 - 🕐 **北京时间** — 所有时间戳使用 UTC+8
+
+### v261217 更新
+- 登录页、导航、首页和升级页采用统一的青绿色主题。首页可查看近七天操作趋势，点击设备类型即可筛选设备。
+- 宽屏先展示完整列表和筛选工具，选择设备后进入双栏，可在左侧继续搜索。手机端优化了筛选、详情与操作按钮。
+- 升级由独立进程接管，增加版本验证、失败回退和升级记录。数据库、备份、密钥与附件统一按安装目录定位。
 
 ### v261216 更新
 - 🖥️ **宽屏左右分栏** — 左侧设备列表收紧为紧凑列表，右侧详情占主要宽度，两栏各自滚动
@@ -76,11 +82,14 @@
 
 > 升级到 v4.0：首次启动会自动生成 `secret.key`，请与数据库分开备份；局域网/手机访问仍需先配置 TLS 证书。若旧库中的设备密码是用旧版硬编码密钥加密的，可临时用 `DM_SECRET_KEY=device-manager-secret-change-in-production` 启动以继续解密（随后请尽快改为本机唯一密钥）。
 
-### v2.0 在线升级（全新）
-- 🚀 **一键升级** — 管理员在「系统升级」页面上传新版本升级包（zip：`DeviceManager.exe` + `version.json`），系统**自动备份数据**、替换程序文件并**自动重启**
-- 💾 **数据零丢失** — 升级只替换程序文件，数据库 `device_manager.db` 与附件 `uploads/` 原样保留，旧程序自动存为备份
-- 🔄 **升级流程** — 上传 → 确认升级 → 自动备份 → 替换 → 重启 → 页面自动恢复；升级前自动调用备份，可随时在「备份与还原」中回滚
-- 📦 **升级包格式** — 把 `DeviceManager.exe` 与 `version.json`（含 `version` / `changelog`）打成 zip 即可上传升级；为保持仓库精简，仓库内不再附带历史升级包，需要时用当前版本自行打包
+### Windows 在线升级
+
+**旧版升级失败时，首次安装修复版需要手动替换程序。** 先确认实际使用的数据库位置，旧版本可能将数据库写在启动时的工作目录。停止守护脚本和服务后备份整个安装目录，另行保管密钥。若数据库位于其他位置，请在停机状态下将实际使用的 `device_manager.db` 及同名 `-wal`、`-shm` 文件一并放入程序目录，遇到已有库先核对，避免覆盖。保留原有 `secret.key`、`uploads/`、TLS 文件和环境变量。用新版 EXE 替换旧程序，使用守护或双机互备的部署还需同步更新对应脚本，保留原有 HA 配置。重新启动后确认版本、设备数量和密码解密。
+
+1. 管理员进入「系统管理 → 系统升级」。上传来自可信渠道的 ZIP，根目录包含 `DeviceManager.exe` 和 `version.json`，压缩包与程序各不超过 300 MB。页面可核对版本、更新说明和 EXE 的 SHA-256。包内校验值用于检查文件一致性，不能证明发布者身份。
+2. 确认后系统创建数据库快照并备份附件，暂时停止接收新的数据修改请求。请在维护时段操作，留足备份、程序副本和解包所需磁盘空间。备份或更新进程准备失败时保留当前服务。
+3. 服务重启后更新进程会核对本次启动标识、服务状态和实际版本号。启动失败或版本不符时尝试回退程序。新版必须支持同一升级检查接口。源码环境只能上传和校验。
+4. 失败时查看 `upgrade/upgrade.log`、`upgrade/status.json` 和 `server.log`。若自动恢复失败，停止服务及守护脚本，保留现场备份，使用对应的 `DeviceManager_old_*.exe` 副本恢复程序。自动回退只处理程序文件，数据库需要还原时请单独使用升级前的备份。
 
 ## 🚀 快速开始
 
@@ -132,10 +141,10 @@ $env:DM_TLS_PORT = "8000"   # 可选：HTTPS 监听端口，默认与 DM_PORT �
 | 层 | 技术 |
 |---|------|
 | 后端 | Python FastAPI + SQLAlchemy + SQLite |
-| 前端 | React 19 + TypeScript + Ant Design 5 |
+| 前端 | React 19 + TypeScript + Ant Design 6 |
 | 认证 | HTTPS + JWT + bcrypt（用户密码）/ Fernet（设备密码与历史） |
 | 打包 | PyInstaller → 独立 EXE |
-| 测试 | pytest（93 个测试用例） |
+| 测试 | pytest 和 Windows 独立程序升级验证 |
 
 ## 📁 项目结构
 
@@ -149,7 +158,8 @@ device-manager/
 │   ├── database.py           # SQLite 配置
 │   ├── requirements.txt      # Python 依赖
 │   ├── uploads/              # 设备附件存储目录
-│   └── tests/                # 92 个测试用例
+│   ├── updater.py            # 升级包处理与独立更新进程
+│   └── tests/                # 自动化测试
 ├── frontend/
 │   ├── src/
 │   │   ├── pages/
@@ -185,19 +195,25 @@ npm run dev                 # → http://localhost:3000
 
 # 测试
 cd backend
-python -m pytest tests/ -v  # 93 passed
+python -m pip install pytest httpx
+python -m pytest tests/ -v
 ```
 
-> 运行时必须通过环境变量 `DM_SECRET_KEY` 提供唯一的 JWT/设备密码加密密钥；为局域网访问同时配置 `DM_TLS_CERT_FILE` 与 `DM_TLS_KEY_FILE`。缺少 TLS 时仅允许本机回环访问。
+> 使用 Python 3.11 或更高版本。未指定 `DM_SECRET_KEY` 时自动加载或创建程序目录下的 `secret.key`。请单独备份。测试使用临时数据库。
 
 ## 📦 打包
 
-```bash
-cd frontend && npm run build
-Copy-Item -Recurse dist\* ..\backend\frontend-dist\
-cd ..\backend
-pyinstaller DeviceManager.spec
-# → dist/DeviceManager.exe
+```powershell
+# 在项目根目录执行。先更新 deploy/version.json 的 version 和 changelog。
+npm.cmd ci --prefix frontend
+npm.cmd run build --prefix frontend
+Set-Location backend
+python -m pip install -r requirements.txt pyinstaller pytest httpx
+python -m PyInstaller --noconfirm DeviceManager.spec
+python package_upgrade.py
+# backend/dist 下生成可执行文件、内含 SHA-256 的升级 ZIP 和 Windows 免安装包。
+# 可选的本机验证，参数依次为支持新版升级机制的起始程序和目标包。
+python tests/smoke_windows.py dist/DeviceManager.exe dist/DeviceManager-upgrade-v261217.zip
 ```
 
 ## 🔑 API 概览
@@ -260,7 +276,7 @@ pyinstaller DeviceManager.spec
 | DELETE | `/api/users/{id}` | 删除用户 |
 | GET/POST/DELETE | `/api/config/{key}` | 自定义设备类型/角色 |
 
-### 在线升级（v2.0）
+### 在线升级
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/api/upgrade/info` | 当前版本 / 待升级包 / 升级状态（管理员） |

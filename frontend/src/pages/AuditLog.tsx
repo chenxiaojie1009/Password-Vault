@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { usePageLoad } from '../hooks/usePageLoad';
+import { useState, useCallback, useMemo } from 'react';
 import { Table, Card, Input, Select, Space, Tag, DatePicker, Grid, Avatar, Button, Tooltip, message } from 'antd';
 const { useBreakpoint } = Grid;
 import { AuditOutlined, SearchOutlined, DownloadOutlined, ReloadOutlined } from '@ant-design/icons';
@@ -53,31 +54,27 @@ export default function AuditLog() {
     return params;
   }, [actionFilter, userFilter, dateRange]);
 
-  const fetchLogs = useCallback(async () => {
+  const loadLogs = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     try {
       const res = await api.get('/audit-logs', {
+        signal,
         params: { ...buildFilters(), page, page_size: pageSize },
       });
+      if (signal.aborted) return;
       setData(res.data || []);
       setTotal(Number(res.headers['x-total-count'] || 0));
     } catch (err) {
+      if (signal.aborted) return;
       setData([]);
       setTotal(0);
       message.error(getErrorMessage(err, '获取审计日志失败'));
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, [buildFilters, page, pageSize]);
 
-  useEffect(() => {
-    void fetchLogs();
-  }, [fetchLogs]);
-
-  // 用户名搜索是防抖输入，变化后回到第一页
-  useEffect(() => {
-    setPage(1);
-  }, [userFilter]);
+  const fetchLogs = usePageLoad(loadLogs);
 
   const handleExport = async () => {
     try {
@@ -108,7 +105,7 @@ export default function AuditLog() {
         width: 140,
         render: (v: string) => (
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            <Avatar size={24} style={{ background: 'linear-gradient(135deg,#3b82f6,#8b5cf6)', fontSize: 12 }}>
+            <Avatar size={24} style={{ background: 'var(--gradient)', fontSize: 12 }}>
               {(v || '?').slice(0, 1).toUpperCase()}
             </Avatar>
             <span style={{ fontWeight: 500 }}>{v || '-'}</span>
@@ -148,7 +145,7 @@ export default function AuditLog() {
               prefix={<SearchOutlined />}
               value={userInput}
               allowClear
-              onChange={(e) => setUserInput(e.target.value)}
+              onChange={(e) => { setUserInput(e.target.value); setPage(1); }}
               style={{ width: isMobile ? 130 : 168 }}
             />
             <Select

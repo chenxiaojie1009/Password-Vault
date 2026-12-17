@@ -36,10 +36,10 @@ export const TYPE_COLORS: Record<string, string> = {
 
 /** 设备类型 → 十六进制主色（图表用） */
 export const TYPE_HEX: Record<string, string> = {
-  服务器: '#3b82f6',
-  交换机: '#10b981',
-  纵加设备: '#f59e0b',
-  路由器: '#8b5cf6',
+  服务器: '#07988a',
+  交换机: '#4d80db',
+  纵加设备: '#e8a347',
+  路由器: '#8a75ce',
   防火墙: '#ef4444',
   存储设备: '#06b6d4',
   工作站: '#6366f1',
@@ -146,12 +146,3 @@ export const ACTION_LABELS: Record<string, string> = Object.fromEntries(
 export const ACTION_COLORS: Record<string, string> = Object.fromEntries(
   Object.entries(ACTION_META).map(([k, v]) => [k, v.color]),
 );
-
-/** 统计卡片渐变色板 */
-export const STAT_GRADIENTS = {
-  blue: 'linear-gradient(135deg,#3b82f6,#6366f1)',
-  mint: 'linear-gradient(135deg,#10b981,#3b82f6)',
-  sunset: 'linear-gradient(135deg,#f59e0b,#ef4444)',
-  candy: 'linear-gradient(135deg,#8b5cf6,#ec4899)',
-  cyan: 'linear-gradient(135deg,#06b6d4,#3b82f6)',
-};

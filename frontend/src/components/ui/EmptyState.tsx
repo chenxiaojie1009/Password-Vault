@@ -37,9 +37,8 @@ export default function EmptyState({
           alignItems: 'center',
           justifyContent: 'center',
           fontSize: 28,
-          color: '#93c5fd',
-          background: 'linear-gradient(135deg, rgba(59,130,246,0.12), rgba(139,92,246,0.12))',
-          animation: 'floaty 5s ease-in-out infinite',
+          color: 'var(--primary)',
+          background: 'var(--primary-soft)',
         }}
       >
         {icon}

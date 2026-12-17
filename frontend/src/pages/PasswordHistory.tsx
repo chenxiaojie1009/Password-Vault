@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { usePageLoad } from '../hooks/usePageLoad';
+import { useState, useCallback, useMemo } from 'react';
 import { Table, Card, Select, Space, Tag, DatePicker, Button, Tooltip, message, Avatar } from 'antd';
 import {
   HistoryOutlined, CopyOutlined, EyeOutlined, EyeInvisibleOutlined, FilterOutlined,
@@ -37,16 +38,16 @@ export default function PasswordHistory() {
   const canReveal = useMemo(() => canRevealSecrets(getStoredUser().role), []);
   const { reset: resetSecrets, ...secrets } = useSecretReveal();
 
-  const fetchDevices = useCallback(async () => {
+  const fetchDevices = useCallback(async (signal: AbortSignal) => {
     try {
-      const res = await api.get('/devices', { params: { page_size: 200 } });
+      const res = await api.get('/devices', { signal, params: { page_size: 200 } });
       setDevices(res.data.items || []);
     } catch {
       /* 设备下拉失败不影响历史列表 */
     }
   }, []);
 
-  const fetchHistory = useCallback(async () => {
+  const loadHistory = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     try {
       const params: Record<string, unknown> = { page, page_size: pageSize };
@@ -55,26 +56,23 @@ export default function PasswordHistory() {
         params.start_date = dateRange[0].format('YYYY-MM-DD 00:00:00');
         params.end_date = dateRange[1].format('YYYY-MM-DD 23:59:59');
       }
-      const res = await api.get('/password-history', { params });
+      const res = await api.get('/password-history', { params, signal });
+      if (signal.aborted) return;
       setData(res.data || []);
       setTotal(Number(res.headers['x-total-count'] || 0));
       resetSecrets();
     } catch (err) {
+      if (signal.aborted) return;
       setData([]);
       setTotal(0);
       message.error(getErrorMessage(err, '获取密码历史失败'));
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, [page, pageSize, deviceId, dateRange, resetSecrets]);
 
-  useEffect(() => {
-    void fetchDevices();
-  }, [fetchDevices]);
-
-  useEffect(() => {
-    void fetchHistory();
-  }, [fetchHistory]);
+  usePageLoad(fetchDevices);
+  const fetchHistory = usePageLoad(loadHistory);
 
   const loadPassword = useCallback(async (id: number): Promise<string> => {
     try {
@@ -121,7 +119,7 @@ export default function PasswordHistory() {
                 height: 26,
                 borderRadius: 8,
                 fontSize: 13,
-                background: 'linear-gradient(135deg,#3b82f6,#6366f1)',
+                background: 'var(--gradient)',
                 boxShadow: 'none',
               }}
             >
@@ -188,7 +186,7 @@ export default function PasswordHistory() {
         width: 130,
         render: (v: string) => (
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            <Avatar size={24} style={{ background: 'linear-gradient(135deg,#10b981,#3b82f6)', fontSize: 12 }}>
+            <Avatar size={24} style={{ background: 'var(--gradient)', fontSize: 12 }}>
               {(v || '?').slice(0, 1)}
             </Avatar>
             {v || '-'}

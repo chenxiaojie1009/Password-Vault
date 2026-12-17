@@ -1,20 +1,22 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { Suspense, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import {
   Layout, Menu, Button, Dropdown, Modal, Form, Input, message, Grid, Tooltip, Drawer,
-  Select, Tag, Avatar, Breadcrumb, Spin,
+  Select, Avatar, Breadcrumb, Spin,
 } from 'antd';
 const { useBreakpoint } = Grid;
 import {
   DashboardOutlined, HistoryOutlined, AuditOutlined, MenuFoldOutlined,
   MenuUnfoldOutlined, TeamOutlined, LogoutOutlined, KeyOutlined,
   CloudServerOutlined, AppstoreOutlined, ThunderboltOutlined, RocketOutlined,
-  SearchOutlined, SafetyCertificateOutlined, ArrowRightOutlined,
+  SearchOutlined, SafetyCertificateOutlined, ArrowRightOutlined, DownOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import api from '../api/client';
 import { generatePassword, getErrorMessage, getStoredUser } from '../utils';
-import { ROLE_COLORS, ROLE_LABELS } from '../constants';
+import Brand from './Brand';
+import PageLoading from './PageLoading';
+import { ROLE_LABELS } from '../constants';
 import PasswordStrengthMeter from './PasswordStrengthMeter';
 
 const { Header, Sider, Content } = Layout;
@@ -47,35 +49,13 @@ const PAGE_META: Record<string, { title: string; parent?: string }> = {
   '/upgrade': { title: '系统升级' },
 };
 
-/** 顶部时钟单独成组件，避免每秒重渲染整个布局与当前页面 */
 function HeaderClock() {
   const [now, setNow] = useState(() => dayjs());
-
   useEffect(() => {
     const timer = setInterval(() => setNow(dayjs()), 1000);
     return () => clearInterval(timer);
   }, []);
-
-  return (
-    <Tooltip title="当前时间（北京时间）">
-      <span
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 7,
-          fontSize: 12.5,
-          color: 'var(--text-sub)',
-          padding: '5px 11px',
-          borderRadius: 999,
-          background: 'rgba(100,116,139,0.07)',
-          fontVariantNumeric: 'tabular-nums',
-        }}
-      >
-        <span className="status-dot live" />
-        {now.format('HH:mm:ss')}
-      </span>
-    </Tooltip>
-  );
+  return <time className="header-clock">{now.format('MM月DD日 ddd  HH:mm:ss')}</time>;
 }
 
 export default function AppLayout() {
@@ -177,6 +157,7 @@ export default function AppLayout() {
 
   const pageMeta = useMemo(() => {
     if (/^\/devices\/\d+\/edit$/.test(location.pathname)) return { title: '编辑设备', parent: '设备列表' };
+    if (/^\/devices\/\d+$/.test(location.pathname)) return { title: '设备详情', parent: '设备列表' };
     return PAGE_META[location.pathname] || { title: '设备管理器' };
   }, [location.pathname]);
 
@@ -227,111 +208,34 @@ export default function AppLayout() {
 
   /* ------------------------------ 侧边导航 ------------------------------ */
   const sideNav = (isCollapsed: boolean) => (
-    <>
-      <div
-        className="sider-logo"
-        style={{
-          height: 62,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: isCollapsed ? 'center' : 'flex-start',
-          gap: 10,
-          padding: isCollapsed ? 0 : '0 18px',
-          borderBottom: '1px solid rgba(255,255,255,0.08)',
-          flexShrink: 0,
-        }}
-      >
-        <div
-          className="icon-badge"
-          style={{
-            width: 34,
-            height: 34,
-            borderRadius: 11,
-            background: 'linear-gradient(135deg,#3b82f6,#8b5cf6)',
-            boxShadow: '0 6px 16px rgba(99,102,241,0.55)',
-            fontSize: 17,
-          }}
-        >
-          <SafetyCertificateOutlined />
-        </div>
-        {!isCollapsed && (
-          <div style={{ minWidth: 0 }}>
-            <div style={{ color: '#fff', fontSize: 15, fontWeight: 700, letterSpacing: 0.4, whiteSpace: 'nowrap' }}>
-              设备管理器
+    <div className={isCollapsed ? 'side-nav mini-nav' : 'side-nav'}>
+      <div className="sider-logo"><Brand compact={isCollapsed} /></div>
+      <nav aria-label="主导航">
+        {['工作台', '系统管理'].map((label, i) => {
+          const items = i === 0 ? menuItems.slice(0, 3) : menuItems.slice(3);
+          return items.length > 0 && (
+            <div className="menu-group" key={label}>
+              {!isCollapsed && <div className="menu-caption">{label}</div>}
+              <Menu theme="dark" mode="inline"
+                selectedKeys={[pageMeta.parent ? '/devices' : location.pathname]}
+                items={items} onClick={({ key }) => go(key)} />
             </div>
-            <div style={{ color: 'rgba(255,255,255,0.42)', fontSize: 11, letterSpacing: 0.6 }}>DEVICE MANAGER</div>
-          </div>
-        )}
+          );
+        })}
+      </nav>
+      <div className="nav-footer">
+        <Tooltip title="修改密码" placement="right">
+          <Button type="text" icon={<KeyOutlined />} aria-label="修改密码" onClick={() => setPwdModalOpen(true)}>
+            {!isCollapsed && '修改密码'}
+          </Button>
+        </Tooltip>
+        <Tooltip title="退出登录" placement="right">
+          <Button type="text" icon={<LogoutOutlined />} aria-label="退出登录" onClick={handleLogout}>
+            {!isCollapsed && '退出登录'}
+          </Button>
+        </Tooltip>
       </div>
-
-      <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', paddingTop: 10 }}>
-        <Menu
-          theme="dark"
-          mode="inline"
-          selectedKeys={[location.pathname]}
-          items={menuItems}
-          onClick={({ key }) => go(key)}
-          style={{ background: 'transparent', borderInlineEnd: 'none' }}
-        />
-      </div>
-
-      <div
-        style={{
-          margin: isCollapsed ? '0 12px 16px' : '0 14px 16px',
-          padding: isCollapsed ? '10px 0' : '12px 14px',
-          borderRadius: 14,
-          background: 'rgba(255,255,255,0.06)',
-          border: '1px solid rgba(255,255,255,0.09)',
-          backdropFilter: 'blur(8px)',
-          flexShrink: 0,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: isCollapsed ? 'center' : 'flex-start' }}>
-          <Avatar
-            size={32}
-            style={{
-              background: 'linear-gradient(135deg,#10b981,#3b82f6)',
-              fontSize: 14,
-              fontWeight: 600,
-              flexShrink: 0,
-            }}
-          >
-            {(user.display_name || user.username || '?').slice(0, 1).toUpperCase()}
-          </Avatar>
-          {!isCollapsed && (
-            <>
-              <div style={{ overflow: 'hidden', flex: 1, minWidth: 0 }}>
-                <div
-                  style={{
-                    color: '#fff',
-                    fontSize: 13,
-                    fontWeight: 600,
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  {user.display_name || user.username}
-                </div>
-                <div style={{ color: 'rgba(255,255,255,0.5)', fontSize: 11 }}>
-                  {ROLE_LABELS[user.role] || user.role}
-                </div>
-              </div>
-              <Tooltip title="退出登录">
-                <Button
-                  type="text"
-                  size="small"
-                  icon={<LogoutOutlined />}
-                  onClick={handleLogout}
-                  style={{ color: 'rgba(255,255,255,0.55)' }}
-                  aria-label="退出登录"
-                />
-              </Tooltip>
-            </>
-          )}
-        </div>
-      </div>
-    </>
+    </div>
   );
 
   return (
@@ -356,11 +260,10 @@ export default function AppLayout() {
           collapsible
           collapsed={collapsed}
           theme="dark"
-          width={232}
+          width={218}
           className="app-sider"
           style={{
             background: 'var(--sider-bg)',
-            boxShadow: '2px 0 24px rgba(15,23,42,0.18)',
             position: 'sticky',
             top: 0,
             height: '100vh',
@@ -381,23 +284,21 @@ export default function AppLayout() {
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 12,
-            background: 'rgba(255,255,255,0.82)',
-            backdropFilter: 'blur(16px) saturate(160%)',
-            WebkitBackdropFilter: 'blur(16px) saturate(160%)',
-            borderBottom: '1px solid rgba(226,232,240,0.9)',
-            boxShadow: '0 1px 12px rgba(15,23,42,0.05)',
+            background: '#fff',
+            borderBottom: '1px solid var(--line)',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
             <Button
               type="text"
-              icon={isMobile || collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              icon={compact || collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
               onClick={() => (compact ? setDrawerOpen(true) : setCollapsed(!collapsed))}
               style={{ fontSize: 16 }}
               aria-label="切换导航"
             />
             <Breadcrumb
               items={[
+                ...(!compact ? [{ title: menuItems.slice(3).some(item => item.key === location.pathname) ? '系统管理' : '工作台' }] : []),
                 ...(pageMeta.parent
                   ? [{
                       title: (
@@ -422,7 +323,7 @@ export default function AppLayout() {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            {screens.xl && (
+            {screens.md && (
               <Select
                 ref={searchRef}
                 showSearch
@@ -435,7 +336,7 @@ export default function AppLayout() {
                   </span>
                 }
                 prefix={<SearchOutlined style={{ color: 'var(--text-muted)' }} />}
-                style={{ width: 224 }}
+                style={{ width: screens.xl ? 268 : 210 }}
                 options={searchOptions}
                 notFoundContent={deviceLoading ? <Spin size="small" /> : '没有匹配的页面或设备'}
                 filterOption={(input, option) =>
@@ -454,15 +355,11 @@ export default function AppLayout() {
                 type="text"
                 style={{ display: 'flex', alignItems: 'center', gap: 8, paddingInline: 6, height: 38, borderRadius: 10 }}
               >
-                <Avatar size={28} style={{ background: 'linear-gradient(135deg,#3b82f6,#8b5cf6)', fontSize: 13 }}>
+                <Avatar size={28} style={{ background: '#d8f4ef', color: '#00766c', fontSize: 14, fontWeight: 600 }}>
                   {(user.display_name || user.username || '?').slice(0, 1).toUpperCase()}
                 </Avatar>
-                {!isMobile && <span style={{ fontWeight: 500 }}>{user.display_name || user.username}</span>}
-                {!isMobile && (
-                  <Tag color={ROLE_COLORS[user.role]} style={{ marginInlineEnd: 0, fontSize: 11 }}>
-                    {ROLE_LABELS[user.role] || user.role}
-                  </Tag>
-                )}
+                {!isMobile && <span className="header-user">{user.display_name || user.username}</span>}
+                <DownOutlined style={{ fontSize: 10, color: 'var(--text-muted)' }} />
               </Button>
             </Dropdown>
           </div>
@@ -470,10 +367,7 @@ export default function AppLayout() {
 
         <Content
           style={{
-            margin: compact ? 0 : 18,
-            marginBottom: compact ? 8 : 24,
-            padding: compact ? '14px 12px 20px' : '22px 24px 28px',
-            borderRadius: compact ? 0 : 'var(--radius-lg)',
+            padding: compact ? '20px 14px' : '26px clamp(22px, 2.5vw, 44px) 36px',
             minHeight: 280,
             overflow: 'visible',
           }}
@@ -481,7 +375,7 @@ export default function AppLayout() {
           <div className="content-shell">
             {authed ? (
               <div key={location.pathname} className={/^\/devices\/\d+$/.test(location.pathname) ? undefined : 'page-transition'}>
-                <Outlet />
+                <Suspense fallback={<PageLoading />}><Outlet /></Suspense>
               </div>
             ) : null}
           </div>

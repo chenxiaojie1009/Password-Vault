@@ -2,9 +2,21 @@
 import os, sys, pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import tempfile
+import runtime_paths
+
+# Redirect before importing the engine. The fixture below drops every table.
+_test_home = tempfile.TemporaryDirectory(prefix="dm-pytest-")
+runtime_paths.BASE_DIR = _test_home.name
+
 from fastapi.testclient import TestClient
 from main import app
 from database import engine, Base, SessionLocal
+
+
+def pytest_sessionfinish(session, exitstatus):
+    engine.dispose()
+    _test_home.cleanup()
 
 
 @pytest.fixture(autouse=True)

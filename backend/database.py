@@ -2,7 +2,10 @@
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker, declarative_base
 
-DATABASE_URL = "sqlite:///device_manager.db"
+import os
+from runtime_paths import BASE_DIR
+
+DATABASE_URL = "sqlite:///" + os.path.join(BASE_DIR, "device_manager.db")
 
 engine = create_engine(
     DATABASE_URL,

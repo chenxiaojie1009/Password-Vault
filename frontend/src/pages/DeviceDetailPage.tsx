@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { Button, Spin } from 'antd';
+import { Button } from 'antd';
 import { ArrowLeftOutlined } from '@ant-design/icons';
 import DeviceModal from '../components/DeviceModal';
 
@@ -9,13 +9,12 @@ export default function DeviceDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const detailId = Number(id);
-  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const before = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     document.documentElement.dataset.detailMode = 'single';
-    return () => { document.body.style.overflow = before; };
+    return () => { document.body.style.overflow = before; delete document.documentElement.dataset.detailMode; };
   }, []);
 
   if (!Number.isFinite(detailId) || detailId <= 0) return null;
@@ -30,11 +29,10 @@ export default function DeviceDetailPage() {
           open
           detailId={detailId}
           editId={null}
-          onLoaded={() => setLoading(false)}
+          key={detailId}
           onClose={() => navigate('/devices')}
         />
       </div>
-      {loading && <Spin fullscreen className="detail-modal-spinner" />}
     </>
   );
 }

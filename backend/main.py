@@ -1,10 +1,20 @@
 """
 Password Manager Backend - FastAPI
 """
-import os, sys, re, io, json, shutil, uuid, subprocess, threading, time, csv
+import os, sys, re, io, json, shutil, uuid, threading, time, csv
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import List, Optional
+
+from pathlib import Path
+import updater
+from runtime_paths import BASE_DIR
+
+# The independent updater must not initialize the database, TLS or scheduler.
+if __name__ == "__main__" and getattr(sys, "frozen", False) and Path(sys.executable).name == updater.WORKER:
+    if len(sys.argv) == 4 and sys.argv[1] == "--apply-update":
+        updater.Upgrade(Path(BASE_DIR).parent).run_worker(sys.argv[2], sys.argv[3])
+    sys.exit(0)
 
 from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Query, Request, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
@@ -15,10 +25,10 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 # Base directory: works both in dev and PyInstaller bundle
 if getattr(sys, 'frozen', False):
-    BASE_DIR = os.path.dirname(sys.executable)
+    RELEASE_FILE = Path(sys._MEIPASS) / "version.json"
     FRONTEND_DIR = os.path.join(sys._MEIPASS, "frontend", "dist")
 else:
-    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+    RELEASE_FILE = Path(__file__).resolve().parents[1] / "deploy" / "version.json"
     FRONTEND_DIR = os.path.join(BASE_DIR, "..", "frontend", "dist")
 
 # Redirect stdout/stderr for noconsole builds (uvicorn needs a valid fd)
@@ -166,12 +176,7 @@ def _initialize_once():
             db.close()
         if _startup_done:
             return
-        # 清理上次升级残留标记（应用重启后视为升级完成）
-        try:
-            if os.path.exists(UPGRADE_APPLYING_FLAG):
-                os.remove(UPGRADE_APPLYING_FLAG)
-        except Exception:
-            pass
+        upgrades.recover_interrupted()
         # 每天凌晨 2:00 自动备份
         scheduler.add_job(perform_backup, "cron", hour=2, minute=0,
                           id="daily_backup", replace_existing=True)
@@ -185,7 +190,8 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Password Manager", version="261216", lifespan=lifespan)
+APP_VERSION = updater.read_json(RELEASE_FILE)["version"]
+app = FastAPI(title="Password Manager", version=APP_VERSION, lifespan=lifespan)
 # LAN clients must use TLS.  Without a certificate the executable binds to loopback
 # only (see __main__), so passwords can never fall back to clear-text LAN HTTP.
 app.add_middleware(CORSMiddleware, allow_origins=[], allow_credentials=False, allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Authorization", "Content-Type"])
@@ -199,6 +205,13 @@ async def reject_insecure_lan_api(request: Request, call_next):
     is_https = request.url.scheme == "https" or forwarded_proto == "https"
     if request.url.path.startswith("/api/") and not is_local and not is_https:
         return Response(status_code=426, content="HTTPS is required for LAN access")
+    if (request.method in {"POST", "PUT", "PATCH", "DELETE"}
+            and request.url.path.startswith("/api/")
+            and not request.url.path.startswith(("/api/upgrade/", "/api/auth/login"))
+            and os.path.exists(UPGRADE_APPLYING_FLAG)):
+        return Response(status_code=503, media_type="application/json",
+                        content=json.dumps({"detail": "正在升级，请在服务恢复后重试"}),
+                        headers={"Retry-After": "5"})
     return await call_next(request)
 
 
@@ -224,14 +237,15 @@ os.makedirs(BACKUP_DIR, exist_ok=True)
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
-# ---- Online Upgrade (v2.0) ----
-APP_VERSION = "261216"
-UPGRADE_DIR = os.path.join(BASE_DIR, "upgrade")
-os.makedirs(UPGRADE_DIR, exist_ok=True)
-UPGRADE_NEW_EXE = os.path.join(UPGRADE_DIR, "DeviceManager_new.exe")
-UPGRADE_VERSION_FILE = os.path.join(UPGRADE_DIR, "version.json")
-UPGRADE_APPLYING_FLAG = os.path.join(BASE_DIR, "upgrade_applying.flag")
-MAX_UPGRADE_SIZE = 300 * 1024 * 1024  # 300 MB
+upgrades = updater.Upgrade(BASE_DIR)
+UPGRADE_DIR = str(upgrades.folder)
+UPGRADE_NEW_EXE = str(upgrades.exe)
+UPGRADE_VERSION_FILE = str(upgrades.manifest)
+UPGRADE_APPLYING_FLAG = str(upgrades.flag)
+_upgrade_lock = threading.Lock()
+_backup_lock = threading.Lock()
+_servers = []
+_shutdown_job = None
 
 MAX_UPLOAD_SIZE = 100 * 1024 * 1024  # 100 MB
 # 设备附件允许的文件类型：文档 / 表格 / 演示 / 文本 / 图片 / 压缩包
@@ -1225,28 +1239,32 @@ def download_import_template(_: User = Depends(get_current_user)):
 
 # ---- Backups ----
 def perform_backup():
-    db_path = os.path.join(BASE_DIR, "device_manager.db")
-    if not os.path.exists(db_path): return
-    ts = datetime.now().strftime('%Y%m%d_%H%M%S')
-    dest = os.path.join(BACKUP_DIR, f"backup_{ts}.db")
-    # Use SQLite's online backup API for a consistent snapshot (safe under concurrent writes).
+    with _backup_lock:
+        _snapshot()
+
+
+def _snapshot():
+    import sqlite3
+    from contextlib import closing
+
+    db_path = Path(BASE_DIR) / "device_manager.db"
+    if not db_path.is_file():
+        raise FileNotFoundError("数据库不存在，无法备份")
+    ts = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+    dest = Path(BACKUP_DIR) / f"backup_{ts}.db"
+    tmp = dest.with_suffix(".part")
+    archive = Path(BACKUP_DIR) / f"uploads_{ts}.zip"
     try:
-        import sqlite3
-        src = sqlite3.connect(db_path)
-        try:
-            dst = sqlite3.connect(dest)
-            try:
-                src.backup(dst)
-            finally:
-                dst.close()
-        finally:
-            src.close()
+        # Never fall back to copying a live WAL database on backup failure.
+        with closing(sqlite3.connect(db_path)) as src, closing(sqlite3.connect(tmp)) as dst:
+            src.backup(dst)
+        if os.path.isdir(UPLOAD_DIR) and os.listdir(UPLOAD_DIR):
+            shutil.make_archive(str(archive.with_suffix("")), 'zip', UPLOAD_DIR)
+        tmp.replace(dest)
     except Exception:
-        shutil.copy2(db_path, dest)
-    # Also backup uploads directory if it exists and has content
-    if os.path.exists(UPLOAD_DIR) and os.listdir(UPLOAD_DIR):
-        uploads_backup = os.path.join(BACKUP_DIR, f"uploads_{ts}.zip")
-        shutil.make_archive(uploads_backup.replace('.zip', ''), 'zip', UPLOAD_DIR)
+        tmp.unlink(missing_ok=True)
+        archive.unlink(missing_ok=True)
+        raise
     # Clean old backups
     for prefix in ["backup_", "uploads_"]:
         ext = ".db" if prefix == "backup_" else ".zip"
@@ -1478,152 +1496,109 @@ def restore_backup(filename: str, db: Session = Depends(get_db), _: User = Depen
     return {"ok": True}
 
 
-# ---- Online Upgrade (v2.0) ----
-def _read_version_json(path: str) -> dict:
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
+# ---- Online upgrade ----
+def _upgrade_staged_info():
+    path = Path(UPGRADE_NEW_EXE)
+    info = updater.read_json(UPGRADE_VERSION_FILE)
+    if not path.is_file() or not info.get("version"):
+        return None
+    stat = path.stat()
+    return {**info, "size_bytes": stat.st_size,
+            "uploaded_at": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")}
 
 
-def _upgrade_staged_info() -> Optional[dict]:
-    """Return info about the staged (uploaded but not applied) upgrade package."""
-    if os.path.exists(UPGRADE_NEW_EXE) and os.path.exists(UPGRADE_VERSION_FILE):
-        info = _read_version_json(UPGRADE_VERSION_FILE)
-        return {
-            "version": str(info.get("version", "")),
-            "changelog": str(info.get("changelog", "")),
-            "size_bytes": os.path.getsize(UPGRADE_NEW_EXE),
-            "uploaded_at": datetime.fromtimestamp(
-                os.path.getmtime(UPGRADE_NEW_EXE)).strftime("%Y-%m-%d %H:%M:%S"),
-        }
-    return None
+def _check_idle():
+    if os.path.exists(UPGRADE_APPLYING_FLAG):
+        raise HTTPException(409, "升级正在进行中，请稍候")
+
+
+@app.get("/api/upgrade/health", include_in_schema=False)
+def upgrade_health(request: Request):
+    instance = os.environ.get("DM_UPDATE_INSTANCE")
+    if (not instance or not request.client or request.client.host != "127.0.0.1"
+            or request.headers.get("x-update-instance") != instance):
+        raise HTTPException(404)
+    if not all(server.started for server in _servers):
+        raise HTTPException(503)
+    return {"version": APP_VERSION}
 
 
 @app.get("/api/upgrade/info")
 def upgrade_info(_: User = Depends(require_admin)):
-    return {
-        "current_version": APP_VERSION,
-        "frozen": bool(getattr(sys, "frozen", False)),
-        "base_dir": BASE_DIR,
-        "applying": os.path.exists(UPGRADE_APPLYING_FLAG),
-        "staged": _upgrade_staged_info(),
-    }
+    with _upgrade_lock:
+        applying = os.path.exists(UPGRADE_APPLYING_FLAG)
+        return {
+            "current_version": APP_VERSION,
+            "frozen": bool(getattr(sys, "frozen", False)),
+            "base_dir": BASE_DIR,
+            "applying": applying,
+            "job": updater.read_json(upgrades.status) or None,
+            "staged": None if applying else _upgrade_staged_info(),
+        }
 
 
 @app.post("/api/upgrade/upload")
-async def upload_upgrade(file: UploadFile = File(...), db: Session = Depends(get_db),
-                         admin_user: User = Depends(require_admin)):
-    """上传升级包（zip：包含 DeviceManager.exe + version.json）"""
-    contents = await file.read()
-    if len(contents) > MAX_UPGRADE_SIZE:
-        raise HTTPException(status_code=400, detail="升级包超过 300MB")
-    try:
-        import zipfile
-        zf = zipfile.ZipFile(io.BytesIO(contents))
-        names = set(zf.namelist())
-        if "DeviceManager.exe" not in names:
-            raise HTTPException(status_code=400, detail="升级包中缺少 DeviceManager.exe")
-        if "version.json" not in names:
-            raise HTTPException(status_code=400, detail="升级包中缺少 version.json")
-        ver = json.loads(zf.read("version.json").decode("utf-8"))
-        if not str(ver.get("version", "")).strip():
-            raise HTTPException(status_code=400, detail="version.json 中 version 不能为空")
-        # 校验新程序文件是有效的 PE 可执行文件（MZ 头）
-        exe_bytes = zf.read("DeviceManager.exe")
-        if len(exe_bytes) < 2 or exe_bytes[:2] != b"MZ":
-            raise HTTPException(status_code=400, detail="DeviceManager.exe 不是有效的可执行文件")
-        os.makedirs(UPGRADE_DIR, exist_ok=True)
-        with open(UPGRADE_NEW_EXE, "wb") as f:
-            f.write(exe_bytes)
-        with open(UPGRADE_VERSION_FILE, "w", encoding="utf-8") as f:
-            json.dump({"version": str(ver.get("version")), "changelog": str(ver.get("changelog", ""))},
-                      f, ensure_ascii=False, indent=2)
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"无效的升级包: {str(e)}")
-    write_audit(db, admin_user.id, "upgrade", "system",
-                detail=f"上传升级包 v{ver.get('version', '')}")
-    return {"ok": True, "version": str(ver.get("version", "")),
-            "changelog": str(ver.get("changelog", ""))}
+def upload_upgrade(file: UploadFile = File(...), db: Session = Depends(get_db),
+                   admin_user: User = Depends(require_admin)):
+    import zipfile
+    with _upgrade_lock:
+        _check_idle()
+        if _upgrade_staged_info():
+            raise HTTPException(409, "已有待升级包，请先取消")
+        try:
+            meta = updater.stage(file.file, UPGRADE_NEW_EXE, UPGRADE_VERSION_FILE)
+        except (zipfile.BadZipFile, ValueError, RuntimeError, EOFError) as exc:
+            raise HTTPException(400, f"无效的升级包。{exc}") from exc
+        except OSError as exc:
+            raise HTTPException(500, f"保存升级包失败，请检查目录权限与剩余空间。{exc}") from exc
+        write_audit(db, admin_user.id, "upgrade", "system", detail=f"上传升级包 v{meta['version']}")
+        return {"ok": True, **meta}
+
+
+def _shutdown_for_update(job_id):
+    global _shutdown_job
+    _shutdown_job = job_id
+    for server in _servers:
+        server.should_exit = True
 
 
 @app.post("/api/upgrade/apply")
-def apply_upgrade(db: Session = Depends(get_db), admin_user: User = Depends(require_admin)):
-    """应用升级：自动备份数据 → 替换程序文件 → 自动重启（保留数据库与附件）"""
+def apply_upgrade(background_tasks: BackgroundTasks, sha256: Optional[str] = None,
+                  db: Session = Depends(get_db), admin_user: User = Depends(require_admin)):
     if not getattr(sys, "frozen", False):
-        raise HTTPException(status_code=400,
-                            detail="当前为开发模式，在线升级仅支持打包后的 DeviceManager.exe 运行环境")
-    if os.path.exists(UPGRADE_APPLYING_FLAG):
-        raise HTTPException(status_code=400, detail="升级正在进行中，请稍候")
-    if not os.path.exists(UPGRADE_NEW_EXE):
-        raise HTTPException(status_code=400, detail="请先上传升级包")
-    # 1. 升级前自动备份当前数据（数据库 + 附件）
-    perform_backup()
-    # 2. 生成升级脚本：等待响应返回 → 结束当前进程 → 替换 exe → 重启
-    #    使用 PowerShell：按 exe 路径精确结束进程（PyInstaller 有 bootloader+python
-    #    两个同名进程，且不能误杀其它实例），Start-Process 可靠重启。
-    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    old_exe = os.path.join(BASE_DIR, f"DeviceManager_old_{ts}.exe")
-    target_exe = os.path.join(BASE_DIR, "DeviceManager.exe")
-    ps1_path = os.path.join(BASE_DIR, "upgrade_apply.ps1")
-    port = os.environ.get("DM_PORT", "8000")
-    ps1_content = f"""$ErrorActionPreference = 'SilentlyContinue'
-Start-Sleep -Seconds 5
-# 只结束从当前 exe 路径启动的进程（含 bootloader 与 python 子进程），不影响其它实例
-Get-Process -Name DeviceManager -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq '{target_exe}' }} | Stop-Process -Force
-Start-Sleep -Seconds 2
-if (Test-Path '{target_exe}') {{ Move-Item -Force '{target_exe}' '{old_exe}' }}
-Move-Item -Force '{UPGRADE_NEW_EXE}' '{target_exe}'
-$env:DM_PORT = '{port}'
-Start-Process -FilePath '{target_exe}' -WorkingDirectory '{BASE_DIR}' -WindowStyle Hidden
-Start-Sleep -Seconds 2
-Remove-Item -Force '{UPGRADE_VERSION_FILE}' -ErrorAction SilentlyContinue
-Remove-Item -Force '{UPGRADE_APPLYING_FLAG}' -ErrorAction SilentlyContinue
-Remove-Item -Force '{ps1_path}' -ErrorAction SilentlyContinue
-"""
-    try:
-        with open(ps1_path, "w", encoding="utf-8") as f:
-            f.write(ps1_content)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"无法写入升级脚本: {str(e)}")
-    # 3. 标记升级中
-    try:
-        with open(UPGRADE_APPLYING_FLAG, "w") as f:
-            f.write(ts)
-    except Exception:
-        pass
-    write_audit(db, admin_user.id, "upgrade", "system",
-                detail=f"应用升级 v{_read_version_json(UPGRADE_VERSION_FILE).get('version', '')}，服务将自动重启")
-    # 4. 分离启动升级脚本（不阻塞响应）。
-    #    注意：不能加 DETACHED_PROCESS，实测该 flag 下 powershell 无法执行；
-    #    CREATE_NO_WINDOW 足够隐藏窗口，父进程退出后脚本仍会继续运行。
-    try:
-        subprocess.Popen(
-            ["powershell", "-NoProfile", "-WindowStyle", "Hidden",
-             "-ExecutionPolicy", "Bypass", "-File", ps1_path],
-            cwd=BASE_DIR,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-            close_fds=True,
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"无法启动升级脚本: {str(e)}")
-    return {"ok": True, "message": "升级已开始，服务将自动重启，请稍后刷新页面"}
+        raise HTTPException(400, "当前为开发模式，在线升级仅支持打包后的 DeviceManager.exe 运行环境")
+    with _upgrade_lock:
+        _check_idle()
+        staged = _upgrade_staged_info()
+        if not staged or not staged.get("sha256"):
+            raise HTTPException(400, "请重新上传完整的升级包")
+        if sha256 and sha256 != staged["sha256"]:
+            raise HTTPException(409, "待升级包已更换，请刷新后确认")
+        try:
+            updater.verify(UPGRADE_NEW_EXE, staged["sha256"])
+            write_audit(db, admin_user.id, "upgrade", "system",
+                        detail=f"开始升级 v{APP_VERSION} → v{staged['version']}")
+            job = upgrades.begin(APP_VERSION, staged)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(500, f"无法准备升级。{exc}") from exc
+        # Send the response before potentially slow backup, then stop both listeners.
+        background_tasks.add_task(upgrades.prepare, job, perform_backup, _shutdown_for_update)
+        return {"ok": True, "job": job, "message": "已开始备份，服务将自动重启"}
 
 
 @app.post("/api/upgrade/cancel")
 def cancel_upgrade(db: Session = Depends(get_db), admin_user: User = Depends(require_admin)):
-    """取消已上传但未应用的升级包"""
-    for p in (UPGRADE_NEW_EXE, UPGRADE_VERSION_FILE):
+    with _upgrade_lock:
+        _check_idle()
         try:
-            if os.path.exists(p):
-                os.remove(p)
-        except Exception:
-            pass
-    write_audit(db, admin_user.id, "upgrade", "system", detail="取消待应用的升级包")
-    return {"ok": True}
+            Path(UPGRADE_NEW_EXE).unlink(missing_ok=True)
+            Path(UPGRADE_VERSION_FILE).unlink(missing_ok=True)
+        except OSError as exc:
+            raise HTTPException(500, f"无法移除升级包。{exc}") from exc
+        write_audit(db, admin_user.id, "upgrade", "system", detail="取消待应用的升级包")
+        return {"ok": True}
 
 
 # ---- Dashboard ----
@@ -1713,10 +1688,14 @@ def list_weak_passwords(limit: int = Query(50, ge=1, le=200),
 
 @app.get("/{full_path:path}")
 async def serve_frontend(full_path: str):
-    fp = os.path.join(FRONTEND_DIR, full_path if full_path else "index.html")
-    if os.path.isfile(fp): return FileResponse(fp)
+    root = Path(FRONTEND_DIR).resolve()
+    fp = (root / (full_path or "index.html")).resolve()
+    if not fp.is_relative_to(root):
+        raise HTTPException(404)
+    if fp.is_file():
+        return FileResponse(fp, headers={"Cache-Control": "no-cache"} if fp.suffix == ".html" else None)
     ip = os.path.join(FRONTEND_DIR, "index.html")
-    if os.path.isfile(ip): return FileResponse(ip)
+    if os.path.isfile(ip): return FileResponse(ip, headers={"Cache-Control": "no-cache"})
     return {"message": "前端未构建"}
 
 
@@ -1763,6 +1742,7 @@ if __name__ == "__main__":
             cert_file = key_file = ""
             print(f"[DeviceManager] 自签名证书生成失败，本次仅提供本机访问：{exc}", flush=True)
 
+    lan_thread = None
     if cert_file and https_port > 0:
         try:
             fingerprint = tls_bootstrap.fingerprint_of(cert_file)
@@ -1771,12 +1751,20 @@ if __name__ == "__main__":
         lan_urls = [f"https://{ip}:{https_port}" for ip in tls_bootstrap.local_ipv4_addresses()]
         _announce_lan_endpoint(lan_urls, fingerprint, dialog=generated)
         # 局域网 HTTPS 监听（具体 IP 的绑定优先于 0.0.0.0，所以回环仍是明文 HTTP）
-        threading.Thread(
-            target=uvicorn.run,
-            kwargs=dict(app=app, host=os.environ.get("DM_BIND_HOST", "0.0.0.0"),
-                        port=https_port, ssl_certfile=cert_file, ssl_keyfile=key_file),
-            daemon=True, name="lan-https",
-        ).start()
+        lan = uvicorn.Server(uvicorn.Config(
+            app, host=os.environ.get("DM_BIND_HOST", "0.0.0.0"), port=https_port,
+            ssl_certfile=cert_file, ssl_keyfile=key_file, timeout_graceful_shutdown=30))
+        _servers.append(lan)
+        lan_thread = threading.Thread(target=lan.run, daemon=True, name="lan-https")
+        lan_thread.start()
 
-    # 桌面端固定回环明文：浏览器不弹证书警告，启动脚本打开的地址保持不变
-    uvicorn.run(app, host="127.0.0.1", port=http_port)
+    local = uvicorn.Server(uvicorn.Config(
+        app, host="127.0.0.1", port=http_port, timeout_graceful_shutdown=30))
+    _servers.append(local)
+    local.run()
+    if _shutdown_job:
+        if lan_thread:
+            lan_thread.join()
+        scheduler.shutdown(wait=False)
+        engine.dispose()
+        updater.write_json(upgrades.stopped, {"id": _shutdown_job})

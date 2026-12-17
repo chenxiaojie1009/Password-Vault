@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { usePageLoad } from '../hooks/usePageLoad';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Table, Button, Input, Select, Space, Tag, Card, Popconfirm, message, Tooltip, Grid, Pagination,
   Segmented, Checkbox, Row, Col, Badge,
@@ -50,8 +51,8 @@ export default function DeviceList() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [total, setTotal] = useState(0);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [detailId, setDetailId] = useState<number | null>(null);
+  const focus = Number(params.get('focus'));
+  const detailId = Number.isInteger(focus) && focus > 0 ? focus : null;
   const [typeOptions, setTypeOptions] = useState<string[]>([
     '服务器', '交换机', '纵加设备', '路由器', '防火墙', '存储设备', '工作站', '其他',
   ]);
@@ -63,9 +64,7 @@ export default function DeviceList() {
   const screens = useBreakpoint();
   // 小于 lg（992px）用卡片：设备名和「详情 / 编辑 / 删除」同时可见；更宽用表格并把操作列固定在右侧
   const isMobile = !screens.lg;
-  const isSplit = screens.xxl === true;
-  const reqSeq = useRef(0);
-  const abortRef = useRef<AbortController | null>(null);
+  const isSplit = screens.xxl === true && detailId !== null;
 
   useEffect(() => {
     api
@@ -77,22 +76,6 @@ export default function DeviceList() {
       .catch(() => {});
   }, []);
 
-  // 从全局搜索跳转过来时直接打开设备详情
-  useEffect(() => {
-    const focus = params.get('focus');
-    if (!focus) return;
-    const id = Number(focus);
-    if (Number.isFinite(id) && id > 0) {
-      setDetailId(id);
-      setModalOpen(true);
-      setParams((prev) => {
-        const next = new URLSearchParams(prev);
-        next.delete('focus');
-        return next;
-      }, { replace: true });
-    }
-  }, [params, setParams]);
-
   // 筛选条件同步到地址栏，刷新/返回后可保留
   useEffect(() => {
     const next = new URLSearchParams();
@@ -100,20 +83,17 @@ export default function DeviceList() {
     if (typeFilter) next.set('type', typeFilter);
     if (levelFilter) next.set('level', levelFilter);
     if (networkFilter) next.set('network', networkFilter);
+    if (detailId) next.set('focus', String(detailId));
     if (next.toString() !== params.toString()) {
       setParams(next, { replace: true });
     }
-  }, [search, typeFilter, levelFilter, networkFilter, params, setParams]);
+  }, [search, typeFilter, levelFilter, networkFilter, detailId, params, setParams]);
 
-  const fetchDevices = useCallback(async () => {
-    const seq = ++reqSeq.current;
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
+  const loadDevices = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     try {
       const res = await api.get('/devices', {
-        signal: controller.signal,
+        signal,
         params: {
           keyword: search || undefined,
           device_type: typeFilter || undefined,
@@ -123,36 +103,29 @@ export default function DeviceList() {
           page_size: pageSize,
         },
       });
-      if (seq !== reqSeq.current) return;
+      if (signal.aborted) return;
       setDevices(res.data.items || []);
       setTotal(res.data.total || 0);
     } catch (err) {
-      const aborted = (err as { code?: string })?.code === 'ERR_CANCELED';
-      if (seq !== reqSeq.current || aborted) return;
+      if (signal.aborted) return;
       message.error(getErrorMessage(err, '获取设备列表失败'));
     } finally {
-      if (seq === reqSeq.current) setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, [search, typeFilter, levelFilter, networkFilter, page, pageSize]);
 
-  useEffect(() => {
-    fetchDevices();
-    return () => abortRef.current?.abort();
-  }, [fetchDevices]);
+  const fetchDevices = usePageLoad(loadDevices);
 
-  // 搜索词变化时回到第一页；翻页/筛选变化时清空勾选，避免误操作
-  useEffect(() => {
+  const changeSearch = (value: string) => {
+    setSearchInput(value);
     setPage(1);
-  }, [search]);
-
-  useEffect(() => {
     setSelectedKeys([]);
-  }, [search, typeFilter, levelFilter, networkFilter, page, pageSize]);
+  };
 
   const hasFilters = Boolean(search || typeFilter || levelFilter || networkFilter);
 
   const resetFilters = () => {
-    setSearchInput('');
+    changeSearch('');
     setTypeFilter('');
     setLevelFilter('');
     setNetworkFilter('');
@@ -163,6 +136,7 @@ export default function DeviceList() {
     try {
       await api.delete('/devices/' + id);
       message.success('已删除');
+      if (detailId === id) closeDetail();
       setSelectedKeys((prev) => prev.filter((k) => Number(k) !== id));
       if (devices.length === 1 && page > 1) setPage(page - 1);
       else void fetchDevices();
@@ -206,15 +180,16 @@ export default function DeviceList() {
   };
 
   const openDetail = (id: number) => {
-    setDetailId(id);
-    setModalOpen(true);
+    const next = new URLSearchParams(params);
+    next.set('focus', String(id));
+    setParams(next, { replace: true });
   };
 
   const columns: ColumnsType<Device> = [
     {
       title: '设备名称',
       dataIndex: 'name',
-      width: 240,
+      width: 192,
       render: (name: string, record) => (
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <span
@@ -231,7 +206,7 @@ export default function DeviceList() {
           </span>
           <div style={{ minWidth: 0 }}>
             <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
-              {name}
+              <button type="button" className="device-link" title={name} onClick={() => openDetail(record.id)}>{name}</button>
               {record.is_network_involved && (
                 <Tooltip title="涉网设备：仅运维者 / 管理员可查看">
                   <Tag color="red" style={{ fontSize: 11, paddingInline: 6 }}>
@@ -250,19 +225,19 @@ export default function DeviceList() {
     {
       title: '类型',
       dataIndex: 'device_type',
-      width: 108,
+      width: 98,
       render: (t: string) => <Tag color={TYPE_COLORS[t] || 'default'}>{t}</Tag>,
     },
     {
       title: 'IP 地址',
       dataIndex: 'ip_address',
-      width: 140,
+      width: 128,
       render: (v: string) => <span style={{ fontFamily: MONO, fontSize: 13 }}>{v || '-'}</span>,
     },
     {
       title: 'MAC 地址',
       dataIndex: 'mac_address',
-      width: 160,
+      width: 152,
       render: (v: string) => (
         <span style={{ fontFamily: MONO, fontSize: 12.5, color: 'var(--text-sub)' }}>{v || '-'}</span>
       ),
@@ -270,7 +245,7 @@ export default function DeviceList() {
     {
       title: '账号',
       dataIndex: 'account_count',
-      width: 84,
+      width: 66,
       align: 'center',
       render: (c: number) => (
         <Badge
@@ -278,8 +253,8 @@ export default function DeviceList() {
           showZero
           overflowCount={99}
           style={{
-            background: c > 0 ? 'rgba(59,130,246,0.12)' : 'rgba(100,116,139,0.12)',
-            color: c > 0 ? '#2563eb' : 'var(--text-muted)',
+            background: c > 0 ? 'var(--primary-soft)' : 'rgba(100,116,139,0.12)',
+            color: c > 0 ? 'var(--primary-600)' : 'var(--text-muted)',
             boxShadow: 'none',
             fontWeight: 600,
           }}
@@ -289,20 +264,20 @@ export default function DeviceList() {
     {
       title: '分级',
       dataIndex: 'device_level',
-      width: 96,
+      width: 92,
       render: (v: string) => <Tag color={LEVEL_COLORS[v] || 'default'}>{v}</Tag>,
     },
     {
       title: '更新时间',
       dataIndex: 'updated_at',
-      width: 160,
+      width: 154,
       render: (t: string) => (
         <span style={{ color: 'var(--text-sub)', fontSize: 13 }}>{formatDateTime(t)}</span>
       ),
     },
     {
       title: '操作',
-      width: 132,
+      width: 112,
       align: 'right',
       fixed: 'right',
       render: (_, record) => (
@@ -351,7 +326,7 @@ export default function DeviceList() {
         className="glass-card hover-lift top-sheen"
         style={{
           height: '100%',
-          animation: `fadeInUp .45s ${Math.min(index, 8) * 0.05}s cubic-bezier(0.22,1,0.36,1) both`,
+          animation: `fadeInUp .28s ${Math.min(index, 6) * 0.035}s var(--ease-out-soft) backwards`,
         }}
         styles={{ body: { padding: 18 } }}
       >
@@ -416,7 +391,7 @@ export default function DeviceList() {
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
+        <div className="device-actions">
           <Button size="small" block icon={<EyeOutlined />} onClick={() => openDetail(d.id)}>
             详情
           </Button>
@@ -436,11 +411,11 @@ export default function DeviceList() {
   };
 
   const list = (
-    <div>
+    <div className="device-catalog">
       <PageHeader
         icon={<CloudServerOutlined />}
         title="设备列表"
-        subtitle={`共 ${total} 台设备 · 内网账号密码集中管理`}
+        subtitle={`共 ${total} 台设备`}
         extra={
           <>
             {canImport && (
@@ -460,12 +435,12 @@ export default function DeviceList() {
 
       <Card className="glass-card" style={{ marginBottom: 16 }} styles={{ body: { padding: 16 } }}>
         <div className="toolbar">
-          <Space wrap>
+          <div className="device-filters">
             <Input
               placeholder="搜索名称 / IP / MAC / 账号"
               prefix={<SearchOutlined />}
               value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
+              onChange={(e) => changeSearch(e.target.value)}
               allowClear
               style={{ width: 236 }}
             />
@@ -477,6 +452,7 @@ export default function DeviceList() {
               onChange={(v) => {
                 setTypeFilter(v || '');
                 setPage(1);
+                setSelectedKeys([]);
               }}
               options={typeOptions.map((t) => ({ label: t, value: t }))}
             />
@@ -488,6 +464,7 @@ export default function DeviceList() {
               onChange={(v) => {
                 setLevelFilter(v || '');
                 setPage(1);
+                setSelectedKeys([]);
               }}
               suffixIcon={<FilterOutlined />}
               options={Object.keys(LEVEL_NUM).map((lv) => ({ label: lv, value: lv }))}
@@ -500,6 +477,7 @@ export default function DeviceList() {
               onChange={(v) => {
                 setNetworkFilter(v || '');
                 setPage(1);
+                setSelectedKeys([]);
               }}
               options={[
                 { label: '涉网设备', value: 'true' },
@@ -514,7 +492,7 @@ export default function DeviceList() {
                 重置筛选
               </Button>
             )}
-          </Space>
+          </div>
           <Space wrap>
             {hasFilters && (
               <Tag color="blue" style={{ paddingInline: 10, height: 26, lineHeight: '24px' }}>
@@ -555,7 +533,7 @@ export default function DeviceList() {
             dataSource={devices}
             rowKey="id"
             loading={loading}
-            scroll={{ x: 1180 }}
+            scroll={{ x: 1026 }}
             rowSelection={{ selectedRowKeys: selectedKeys, onChange: (keys) => setSelectedKeys(keys) }}
             pagination={{
               current: page,
@@ -564,6 +542,7 @@ export default function DeviceList() {
               showSizeChanger: true,
               showTotal: (t: number) => `共 ${t} 条`,
               onChange: (p, ps) => {
+                setSelectedKeys([]);
                 setPage(p);
                 if (ps && ps !== pageSize) {
                   setPageSize(ps);
@@ -622,6 +601,7 @@ export default function DeviceList() {
                   showSizeChanger
                   showTotal={(t: number) => `共 ${t} 条`}
                   onChange={(p, ps) => {
+                    setSelectedKeys([]);
                     setPage(p);
                     if (ps !== pageSize) {
                       setPageSize(ps);
@@ -639,24 +619,24 @@ export default function DeviceList() {
   );
 
   const closeDetail = () => {
-    setModalOpen(false);
-    setDetailId(null);
+    const next = new URLSearchParams(params);
+    next.delete('focus');
+    setParams(next, { replace: true });
   };
 
-  // 宽度 <1600：保持原列表页（手机/平板卡片或带右固定操作列的表格）+ 弹窗详情。
+  // 默认展示完整工具栏；只在宽屏查看详情时进入双栏。
   if (!isSplit) {
     return (
       <>
         {list}
         {detailId && (
-          <DeviceModal open={modalOpen} detailId={detailId} editId={null} onClose={closeDetail} />
+          <DeviceModal key={detailId} open detailId={detailId} editId={null} onClose={closeDetail} />
         )}
       </>
     );
   }
 
   // 宽屏（≥1600）：左侧紧凑设备列表 + 右侧设备详情，名字、状态和操作同屏可见。
-  const selectedDevice = devices.find((d) => d.id === detailId);
   const compactList = (
     <div className="detail-list-inner">
       <div className="detail-list-tools">
@@ -665,6 +645,8 @@ export default function DeviceList() {
           添加设备
         </Button>
       </div>
+      <Input allowClear prefix={<SearchOutlined />} placeholder="搜索名称 / IP / MAC / 账号"
+        style={{ marginBottom: 12 }} value={searchInput} onChange={e => changeSearch(e.target.value)} />
       {loading && devices.length === 0 ? (
         <Card className="glass-card"><div style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)' }}>正在加载…</div></Card>
       ) : devices.length === 0 ? (
@@ -728,7 +710,7 @@ export default function DeviceList() {
               current={page}
               pageSize={pageSize}
               total={total}
-              onChange={(p) => setPage(p)}
+              onChange={(p) => { setSelectedKeys([]); setPage(p); }}
               className="detail-device-page"
               aria-label="设备分页"
             />
@@ -741,19 +723,7 @@ export default function DeviceList() {
   return (
     <ResponsiveSplit
       list={compactList}
-      detail={detailId ? (
-        <DeviceModal open={modalOpen} detailId={detailId} editId={null} onClose={closeDetail} />
-      ) : (
-        <Card className="glass-card">
-          <EmptyState
-            icon={<CloudServerOutlined />}
-            title={devices.length ? (selectedDevice ? '正在打开设备详情…' : '请选择一台设备') : '暂无可查看的设备'}
-            description={devices.length ? '点击左侧设备名称或查看按钮，右侧会显示账号、IP / MAC 和附件。' : '添加设备后可在此查看详细信息。'}
-            actionText={!devices.length ? '添加设备' : undefined}
-            onAction={() => navigate('/devices/new')}
-          />
-        </Card>
-      )}
+      detail={<DeviceModal key={detailId} embedded open detailId={detailId} editId={null} onClose={closeDetail} />}
     />
   );
 }
